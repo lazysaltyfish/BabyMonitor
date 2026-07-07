@@ -1,0 +1,59 @@
+# =============================================================================
+# BabyMonitor 看板 —— 见 docs/DESIGN.md §5.3.3
+# 顶部固定：安全免责声明；主体：实时预览 + 各状态实体 + 报警控制
+# =============================================================================
+title: 宝宝监控
+views:
+  - title: 实时监控
+    icon: mdi:baby-face
+    cards:
+      # ── 顶部：安全免责声明（常驻，不可移除）──
+      - type: markdown
+        content: >
+          # ⚠️ 安全免责声明
+          > **本系统不是医疗器械，不是 SIDS 预防设备，也不能替代医用监护仪。**
+          > 本系统为辅助提醒工具，存在漏报风险，**不得作为婴幼儿唯一监护手段**。
+          > 监护人应遵守 AAP 等机构的安全睡眠指南（仰卧、硬床垫、无松软寝具）。
+
+      # ── 实时视频预览（go2rtc WebRTC，<500ms LAN）──
+      - type: entity
+        entity: camera.nursery_cam_01
+        name: 实时画面
+        icon: mdi:cctv
+
+      # ── 状态卡片 ──
+      - type: glance
+        title: 宝宝状态
+        entities:
+          - entity: binary_sensor.nursery_cam_01_baby_in_bed
+            name: 在床
+          - entity: binary_sensor.nursery_cam_01_crying
+            name: 啼哭
+          - entity: sensor.nursery_cam_01_pose
+            name: 睡姿
+          - entity: binary_sensor.nursery_cam_01_suffocation_alarm
+            name: 防窒息警报
+
+      # ── 系统健康 ──
+      - type: glance
+        title: 系统健康
+        entities:
+          - entity: sensor.bm_system_status
+            name: 系统状态
+          - entity: binary_sensor.bm_audio_cry_detect_health
+            name: 音频服务
+          - entity: binary_sensor.bm_anti_suffocation_health
+            name: 防窒息服务
+          - entity: sensor.bm_last_alarm
+            name: 最近报警
+
+      # ── 报警控制 ──
+      - type: entities
+        title: 报警控制
+        entities:
+          - entity: input_boolean.buzzer_continuous
+            name: 蜂鸣器持续鸣响
+          - entity: input_boolean.buzzer_pulse
+            name: 蜂鸣器脉冲
+          - entity: input_boolean.bm_silence
+            name: 静音报警

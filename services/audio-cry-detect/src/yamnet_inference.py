@@ -1,0 +1,95 @@
+"""
+YAMNet ONNX 推理（见 docs/DESIGN.md §5.2.3）。
+
+输入约束（关键）：
+- 16 kHz 单声道 S16LE PCM；
+- 每个推理片段 0.96 秒（= 15360 samples）；
+- YAMNet 内部对 PCM 做 log-mel 频谱。注意：TF/Keras 版 YAMNet 的
+  原生输入是波形，导出 ONNX 时需把 mel 预处理一并入图，否则输入为 mel。
+  本实现按「输入为波形」处理；若转换出的 ONNX 输入是 mel，请用
+  scripts/convert_yamnet_tflite_to_onnx.py 时确保波形入图。
+
+输出：521 类概率；本模块聚焦哭声相关类别，聚合为单一 confidence。
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+
+log = logging.getLogger(__name__)
+
+
+class YAMNetNotLoaded(RuntimeError):
+    pass
+
+
+class YAMNetInference:
+    def __init__(self, onnx_path: str, labels_path: str, cry_classes: list[str],
+                 execution_providers: list[str] | None = None) -> None:
+        self.onnx_path = Path(onnx_path)
+        self.labels_path = Path(labels_path)
+        self.cry_classes = cry_classes
+        if not self.onnx_path.exists():
+            raise FileNotFoundError(
+                f"YAMNet ONNX 不存在：{self.onnx_path}。"
+                "请先运行 scripts/convert_yamnet_tflite_to_onnx.py，"
+                "或下载预训练权重到 models/yamnet/。"
+            )
+        providers = execution_providers or ["CPUExecutionProvider"]
+        # 过滤掉当前 onnxruntime 不支持的 EP（避免启动报错）
+        available = ort.get_available_providers()
+        providers = [p for p in providers if p in available] or ["CPUExecutionProvider"]
+        log.info("ONNX Runtime 使用的执行提供者：%s", providers)
+
+        self.session = ort.InferenceSession(
+            str(self.onnx_path), providers=providers
+        )
+        self.input_name = self.session.get_inputs()[0].name
+        self.labels = self._load_labels()
+        self.cry_indices = self._resolve_cry_indices()
+        log.info(
+            "YAMNet 加载完成，标签数=%d，哭声相关类别索引=%s",
+            len(self.labels), self.cry_indices,
+        )
+
+    # ------------------------------------------------------------------
+    def _load_labels(self) -> list[str]:
+        with self.labels_path.open("r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+
+    def _resolve_cry_indices(self) -> list[int]:
+        """把配置中的哭声类别名（可能为子串）解析为标签索引。"""
+        indices: list[int] = []
+        for cfg_name in self.cry_classes:
+            matched = [
+                i for i, lab in enumerate(self.labels)
+                if cfg_name.lower() in lab.lower()
+            ]
+            if not matched:
+                log.warning("哭声类别 %r 未在标签中匹配，跳过", cfg_name)
+            indices.extend(matched)
+        if not indices:
+            raise ValueError(
+                f"配置的 cry_classes {self.cry_classes} 在标签文件中全部未匹配"
+            )
+        return sorted(set(indices))
+
+    # ------------------------------------------------------------------
+    def infer_cry_confidence(self, pcm_int16: bytes) -> float:
+        """
+        输入 0.96s 的 16kHz mono S16LE PCM 字节，返回哭声置信度 [0,1]。
+
+        聚合策略：在哭声相关类别上取最大概率（召回优先）。
+        """
+        wav = np.frombuffer(pcm_int16, dtype=np.int16).astype(np.float32) / 32768.0
+        # YAMNet 期望形状 (n,) 或 (1, n) 的波形
+        outputs = self.session.run(None, {self.input_name: wav})
+        # YAMNet ONNX 输出形状通常为 (1, num_classes)
+        probs = outputs[0]
+        if probs.ndim == 2:
+            probs = probs[0]
+        # 取哭声类别集合内的最大概率作为该帧置信度
+        return float(np.max(probs[self.cry_indices])) if self.cry_indices else 0.0

@@ -1,0 +1,141 @@
+"""
+音频哭声检测微服务主程序（见 docs/DESIGN.md §5.2）。
+
+数据流：
+  RTSP ──FFmpeg──► PCM(16k/mono/S16) ──分片0.96s──► YAMNet/ONNX ──► 滑动窗口 ──► MQTT
+
+启动：
+  python -m src.main              # 用 /app/config.yaml
+  python -m src.main --config x   # 指定配置
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+# 让 services/shared 可被导入
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
+
+from src.audio_source import AudioSourceConfig, FFmpegAudioSource
+from src.config import load_config
+from src.health import HealthMonitor
+from src.mqtt_client import MQTTClient
+from src.smoothing import CrySmoothing, SmoothingConfig
+from src.yamnet_inference import YAMNetInference
+import mqtt_contract as C
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+log = logging.getLogger("audio-cry-detect")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="/app/config.yaml")
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+
+    # 组件装配
+    model = YAMNetInference(
+        onnx_path=cfg["model"]["onnx_path"],
+        labels_path=cfg["model"]["labels_path"],
+        cry_classes=cfg["model"]["cry_classes"],
+        execution_providers=cfg["model"]["execution_providers"],
+    )
+    smoothing = CrySmoothing(SmoothingConfig(
+        window_sec=cfg["smoothing"]["window_sec"],
+        threshold_on=cfg["smoothing"]["threshold_on"],
+        threshold_off=cfg["smoothing"]["threshold_off"],
+        min_consecutive_frames=cfg["smoothing"]["min_consecutive_frames"],
+        hop_seconds=cfg["audio"]["hop_seconds"],
+    ))
+    health = HealthMonitor(inference_stale_sec=cfg["health"]["inference_stale_sec"])
+
+    mcfg = cfg["mqtt"]
+    mqtt_cli = MQTTClient(
+        host=mcfg["host"], port=mcfg["port"],
+        user=mcfg["user"], password=mcfg["password"],
+        client_id=mcfg["client_id"],
+        camera_id=cfg["camera"]["id"],
+        service=C.SERVICE_AUDIO_CRY,
+        heartbeat_interval_sec=mcfg["heartbeat_interval_sec"],
+    )
+    mqtt_cli.start()
+
+    # 安全免责声明：启动日志强提示（见 §0）
+    log.warning("========================================")
+    log.warning("⚠️  本系统不是医疗器械，不能替代医用监护仪。")
+    log.warning("    存在不可避免的漏报风险。")
+    log.warning("========================================")
+
+    # FFmpeg → PCM chunk 回调
+    def on_chunk(pcm: bytes) -> None:
+        try:
+            conf = model.infer_cry_confidence(pcm)
+            is_crying, flipped = smoothing.update(conf)
+            health.mark_inference()
+            if flipped:
+                log.info("crying=%s conf=%.3f", is_crying, conf)
+                mqtt_cli.publish_crying(is_crying, confidence=conf)
+        except Exception:
+            log.exception("推理回调异常（单帧，跳过）")
+
+    def on_stream_state(state: str, detail: str | None) -> None:
+        log.info("流状态 → %s (%s)", state, detail)
+        health.set_stream_state(state, detail)
+
+    acfg = cfg["audio"]
+    audio_src = FFmpegAudioSource(
+        AudioSourceConfig(
+            rtsp_url=cfg["camera"]["audio_rtsp_url"],
+            sample_rate=acfg["sample_rate"],
+            channels=acfg["channels"],
+            chunk_seconds=acfg["chunk_seconds"],
+            extra_input_args=cfg["camera"]["ffmpeg"]["extra_input_args"],
+            reconnect_initial_sec=cfg["health"]["reconnect_initial_sec"],
+            reconnect_max_sec=cfg["health"]["reconnect_max_sec"],
+            watchdog_failures=cfg["health"]["watchdog_failures"],
+        ),
+        on_chunk=on_chunk,
+        on_state=on_stream_state,
+    )
+
+    # 健康状态周期发布（与心跳错开）
+    stop = threading.Event()
+
+    def health_loop() -> None:
+        while not stop.wait(15):
+            state, detail = health.evaluate()
+            try:
+                mqtt_cli.publish_state(state, **detail)
+            except Exception:
+                log.exception("健康状态发布失败")
+
+    threading.Thread(target=health_loop, daemon=True).start()
+
+    def handle_sig(signum, frame):
+        log.info("收到信号 %s，退出中...", signum)
+        stop.set()
+        audio_src.stop()
+        time.sleep(1)
+        mqtt_cli.stop()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, handle_sig)
+    signal.signal(signal.SIGTERM, handle_sig)
+
+    # 阻塞主线程：跑音频源
+    audio_src.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

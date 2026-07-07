@@ -1,0 +1,52 @@
+# 防窒息推理微服务配置（V2，见 docs/DESIGN.md §6）
+# MVP 不启用；启用需先训练/转换模型并取消 compose 中注释。
+
+camera:
+  id: nursery_cam_01
+  rtsp_url: ${CAM01_RTSP_URL}
+  roi:
+    # 婴儿床 ROI（与 Frigate zones.crib 一致），推理时裁剪加速
+    # [x1, y1, x2, y2]
+    bbox: [500, 300, 1400, 800]
+
+inference:
+  # **周期推理，不依赖 Motion**（§6.2 关键修正：防窒息必须独立周期跑）
+  interval_sec: 3.0
+  # OpenVINO 设备：GPU(iGPU) / CPU
+  device: GPU
+  model_xml: /models/suffocation/model.xml
+  model_bin: /models/suffocation/model.bin
+  # 输入尺寸（须与训练一致）
+  input_size: [640, 640]
+  conf_threshold: 0.4
+  iou_threshold: 0.5
+
+classifier:
+  # 标签 → 类别（训练时定义）
+  labels:
+    face_up: 0
+    face_down: 1
+    covered: 2
+  # 召回优先：face_down/covered 阈值取低（宁误报不漏报，§6.3）
+  danger_classes: [face_down, covered]
+  unknown_class: unknown    # 婴儿不在床/检测失败
+
+alarm:
+  # 10s 持续状态机（§6.4）：连续 10s 危险姿态 → CRITICAL
+  persistence_sec: 10.0
+  # 中途连续 unknown 帧数超此 → 复位（婴儿可能离床）
+  clear_unknown_frames: 3
+
+mqtt:
+  host: mosquitto
+  port: 1883
+  user: ${MQTT_USER}
+  password: ${MQTT_PASSWORD}
+  client_id: anti-suffocation
+  heartbeat_interval_sec: 15
+
+health:
+  inference_stale_sec: 10
+  reconnect_initial_sec: 1
+  reconnect_max_sec: 30
+  watchdog_failures: 5

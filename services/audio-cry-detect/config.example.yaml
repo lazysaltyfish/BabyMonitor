@@ -1,0 +1,64 @@
+# 音频哭声检测微服务配置（见 docs/DESIGN.md §5.2）
+# 可被环境变量覆盖（.env 的 YAMNET_* / CAM01_* 等）
+
+# ---- 摄像头 / 流 ----
+camera:
+  id: nursery_cam_01
+  audio_rtsp_url: ${CAM01_AUDIO_RTSP_URL}   # 含音频的 RTSP 流
+  # FFmpeg 拉流参数
+  ffmpeg:
+    # -rtsp_transport tcp 更稳定（UDP 易丢包导致杂音误判）
+    extra_input_args: ["-rtsp_transport", "tcp", "-stimeout", "5000000"]
+
+# ---- 音频预处理 ----
+audio:
+  sample_rate: 16000        # YAMNet 要求 16kHz
+  channels: 1               # 单声道
+  sample_fmt: s16           # 16-bit PCM
+  chunk_seconds: 0.96       # YAMNet 单片段长度（关键约束）
+  hop_seconds: 0.48         # 滑动步长（50% overlap，每 0.48s 一帧）
+
+# ---- YAMNet 模型 ----
+model:
+  onnx_path: /models/yamnet/yamnet.onnx
+  labels_path: /models/yamnet/yamnet_labels.txt
+  # 哭声相关类别（YAMNet 521 类标签文本，分号分隔，子串匹配）
+  cry_classes:
+    - "Crying, sobbing"
+    - "Screaming"
+    - "Wail, moan"
+  # ONNX Runtime 执行提供者优先级
+  execution_providers:
+    - "OpenVINOExecutionProvider"
+    - "CPUExecutionProvider"
+
+# ---- 滑动窗口平滑（防误报，§5.2.4）----
+smoothing:
+  window_sec: 3.0           # 窗口长度（默认 3s ≈ 6 帧）
+  threshold_on: 0.80        # 进入 crying 状态阈值（窗口内连续帧 > 此值）
+  threshold_off: 0.50       # 退出 crying 状态阈值（连续 5s 低于此值则清除）
+  min_consecutive_frames: 6 # 进入状态需连续帧数（防抖）
+
+# ---- MQTT ----
+mqtt:
+  host: mosquitto
+  port: 1883
+  user: ${MQTT_USER}
+  password: ${MQTT_PASSWORD}
+  client_id: audio-cry-detect
+  # 心跳与看门狗（§3.1、§5.4.3）
+  heartbeat_interval_sec: 15
+
+# ---- 健康监测 ----
+health:
+  inference_stale_sec: 10   # 推理停顿超此时长 → 降级 degraded
+  reconnect_initial_sec: 1  # FFmpeg 断线重连初始退避
+  reconnect_max_sec: 30
+  watchdog_failures: 5      # 连续失败次数超此 → 触发 watchdog 告警
+
+# ---- 段段落盘（可选，隐私优先，默认关闭，§7）----
+recording:
+  enabled: false
+  segments_dir: /data/segments
+  retain_hours: 24
+  trigger: crying           # 仅在 crying 事件时落盘

@@ -1,0 +1,28 @@
+# 传感器占位（MQTT Discovery 自动注册的实体无需在此声明，
+# 这里仅放系统级/模板传感器）
+
+# 模板传感器：聚合最近一次报警时间，便于看板显示
+- platform: template
+  sensors:
+    bm_last_alarm:
+      friendly_name: 最近一次报警
+      value_template: >-
+        {{ as_timestamp(states.binary_sensor.nursery_cam_01_suffocation_alarm.last_changed)
+           | timestamp_custom('%Y-%m-%d %H:%M:%S') }}
+      icon_template: mdi:clock-alert
+
+    bm_system_status:
+      friendly_name: 系统状态
+      value_template: >-
+        {% if is_state('binary_sensor.bm_system_watchdog', 'on') -%}
+          异常
+        {%- elif is_state('binary_sensor.bm_audio_cry_detect_health', 'off') -%}
+          音频服务离线
+        {%- elif is_state('binary_sensor.bm_anti_suffocation_health', 'off') -%}
+          防窒息服务离线
+        {%- else -%}
+          正常
+        {%- endif %}
+      icon_template: >-
+        {% if is_state('sensor.bm_system_status', '正常') -%} mdi:check-circle
+        {%- else -%} mdi:alert-circle {%- endif %}

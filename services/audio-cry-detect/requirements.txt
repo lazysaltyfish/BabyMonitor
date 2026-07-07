@@ -1,0 +1,11 @@
+# 音频哭声检测微服务依赖（见 docs/DESIGN.md §5.2）
+# 运行时：ONNX Runtime + OpenVINO EP（与 V2 视频侧统一）
+#
+# 注意：onnxruntime 的 OpenVINO EP 通过 onnxruntime 自带即可，无需单独装 OpenVINO。
+# 如需 iGPU 加速推理，可改装 onnxruntime-openvino（替代 onnxruntime）。
+
+onnxruntime>=1.17,<2.0
+numpy>=1.24,<2.0
+paho-mqtt>=2.0,<3.0
+pyyaml>=6.0
+# OpenVINO EP 仅 x86_64；ARM 上 onnxruntime 自动回退 CPU EP

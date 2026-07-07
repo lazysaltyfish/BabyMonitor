@@ -1,0 +1,127 @@
+# =============================================================================
+# BabyMonitor 全栈编排（MVP 全量；V2 防窒息微服务在文件末尾注释，按需启用）
+# 见 docs/DESIGN.md §9.3
+# 用法： cp .env.example .env && bash scripts/gen_mosquitto_passwords.sh && docker compose up -d
+# =============================================================================
+name: babymonitor
+
+services:
+  # ----------------------------------------------------------------------------
+  # MQTT Broker（消息传话筒，强制鉴权）
+  # ----------------------------------------------------------------------------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: babymonitor-mosquitto-1
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/mosquitto/passwords:/mosquitto/passwords:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 mosquitto_sub -h 127.0.0.1 -p 1883 -u $${MQTT_USER} -P $${MQTT_PASSWORD} -t '$$SYS/#' -C 1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ----------------------------------------------------------------------------
+  # Frigate NVR（拉流/硬解/Motion(ROI)/录像/go2rtc）
+  # 见 docs/DESIGN.md §5.1 —— 不负责防窒息推理
+  # ----------------------------------------------------------------------------
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    container_name: babymonitor-frigate-1
+    restart: unless-stopped
+    # Intel iGPU 硬解（QuickSync via VAAPI）；MVP 软解可注释 devices/group_add
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-104}"
+    # 共享内存给解码缓冲
+    shm_size: "256mb"
+    volumes:
+      - ./config/frigate/config.yml:/config/config.yml:ro
+      - frigate_media:/media/frigate
+      - /etc/localtime:/etc/localtime:ro
+    env_file: .env
+    ports:
+      - "5000:5000"   # Frigate Web UI
+      - "8554:8554"   # go2rtc RTSP
+      - "8555:8555/tcp" # go2rtc WebRTC (HTTP/WS)
+      - "8555:8555/udp" # go2rtc WebRTC (ICE)
+    depends_on:
+      - mosquitto
+
+  # ----------------------------------------------------------------------------
+  # Home Assistant（控制中心 / MQTT Discovery / 自动化 / 推送）
+  # 见 docs/DESIGN.md §5.3
+  # ----------------------------------------------------------------------------
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: babymonitor-homeassistant-1
+    restart: unless-stopped
+    volumes:
+      - ./config/homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # host 网络：HA 需发现局域网设备；Supervised 风格部署常用
+    network_mode: host
+    privileged: true
+    env_file: .env
+    depends_on:
+      - mosquitto
+
+  # ----------------------------------------------------------------------------
+  # 音频哭声检测微服务（MVP 核心）
+  # 见 docs/DESIGN.md §5.2
+  # ----------------------------------------------------------------------------
+  audio-cry-detect:
+    build:
+      # 构建上下文为仓库根，以便 Dockerfile 内 COPY services/shared
+      context: .
+      dockerfile: services/audio-cry-detect/Dockerfile
+    container_name: babymonitor-audio-cry-detect-1
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./models/yamnet:/models/yamnet:ro
+      - ./services/audio-cry-detect/config.example.yaml:/app/config.yaml:ro
+      - audio_segments:/data/segments  # 啼哭事件片段落盘（可选）
+    depends_on:
+      - mosquitto
+    # ONNX Runtime OpenVINO EP 可用 iGPU 时受益；MVP CPU 亦可
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-104}"
+
+  # ----------------------------------------------------------------------------
+  # V2：防窒息推理微服务（默认注释，启用见 docs/DESIGN.md §6）
+  # ----------------------------------------------------------------------------
+  # anti-suffocation:
+  #   build:
+  #     context: .
+  #     dockerfile: services/anti-suffocation/Dockerfile
+  #   container_name: babymonitor-anti-suffocation-1
+  #   restart: unless-stopped
+  #   env_file: .env
+  #   volumes:
+  #     - ./models/suffocation_openvino:/models/suffocation:ro
+  #     - ./services/anti-suffocation/config.example.yaml:/app/config.yaml:ro
+  #   devices:
+  #     - /dev/dri:/dev/dri
+  #   group_add:
+  #     - "${RENDER_GID:-104}"
+  #   depends_on:
+  #     - mosquitto
+
+volumes:
+  mosquitto_data:
+  mosquitto_log:
+  frigate_media:
+  audio_segments:

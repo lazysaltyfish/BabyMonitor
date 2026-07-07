@@ -1,0 +1,10 @@
+# 防窒息推理微服务依赖（V2，见 docs/DESIGN.md §6）
+# OpenVINO Toolkit（Python API）+ OpenCV 拉流/裁剪
+#
+# 注意：openvino 包较大；如宿主机无 iGPU，device 改 CPU 即可（纯 CPU 推理）。
+
+openvino>=2024.0
+opencv-python-headless>=4.8
+numpy>=1.24,<2.0
+paho-mqtt>=2.0,<3.0
+pyyaml>=6.0

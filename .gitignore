@@ -1,0 +1,51 @@
+# ---- Secrets / 本地配置（含凭据，严禁入库）----
+.env
+.env.*
+!.env.example
+config/mosquitto/passwords
+config/mosquitto/passwords.*
+*.pem
+*.key
+*.crt
+
+# ---- Home Assistant 运行时产物 ----
+config/homeassistant/*.db
+config/homeassistant/*.db-shm
+config/homeassistant/*.db-wal
+config/homeassistant/deps/
+config/homeassistant/tts/
+config/homeassistant/ced/
+config/homeassistant/.storage/  # HA 自动生成的状态；手动配置除外
+!config/homeassistant/.storage/lovelace*
+
+# ---- Frigate / 录像 ----
+config/frigate/*.db
+config/frigate/run/
+media/
+frigate_media/
+
+# ---- 模型权重（体积大，按需下载/转换）----
+models/yamnet/*.onnx
+models/yamnet/*.tflite
+!models/yamnet/.gitkeep
+models/suffocation_openvino/*.bin
+models/suffocation_openvino/*.xml
+!models/suffocation_openvino/.gitkeep
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ---- IDE / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

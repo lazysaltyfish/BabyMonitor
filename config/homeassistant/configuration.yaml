@@ -1,0 +1,60 @@
+# =============================================================================
+# Home Assistant 主配置 —— 见 docs/DESIGN.md §5.3
+# =============================================================================
+
+# 基础
+homeassistant:
+  name: BabyMonitor
+  latitude: !secret ha_latitude
+  longitude: !secret ha_longitude
+  elevation: 0
+  unit_system: metric
+  time_zone: !secret ha_timezone
+  # 安全免责声明：启动时在日志强提示（见 §0 / §5.3.3）
+  packages: !include_dir_named packages/
+
+# 启用组件
+frontend:
+  themes: !include_dir_merge_named themes/
+lovelace:
+  mode: yaml
+  dashboards:
+    babymonitor:
+      mode: yaml
+      title: 宝宝监控
+      icon: mdi:baby-face
+      show_in_sidebar: true
+      filename: dashboards/babymonitor.yaml
+
+# MQTT —— 连接本地 Mosquitto，开启 Discovery 自动注册实体
+mqtt:
+  broker: mosquitto
+  port: 1883
+  username: !secret ha_mqtt_user
+  password: !secret ha_mqtt_pass
+  discovery: true
+  discovery_prefix: homeassistant
+
+# 自动化（啼哭提醒 / 防窒息报警 / 看门狗告警，见 §5.3.2 + §5.4）
+automation: !include automations.yaml
+
+# 通知/输入等
+input_boolean: !include input_boolean.yaml
+sensor: !include sensors.yaml
+
+# HTTP（仅内网；远程访问走 VPN，禁止公网暴露，见 §5.5）
+http:
+  use_x_forwarded_for: false
+  ip_ban_enabled: true
+  login_attempts_threshold: 5
+
+# 日志
+logger:
+  default: info
+  logs:
+    homeassistant.components.mqtt: info
+
+# 默认配置项（去 cloud/可选）
+config:
+mobile_app:
+updater:
