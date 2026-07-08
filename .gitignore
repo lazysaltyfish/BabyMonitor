@@ -37,6 +37,8 @@ models/suffocation_openvino/*.xml
 *.onnx
 *.wav
 *:Zone.Identifier
+# 例外：测试用的小音频 fixture（e2e 测试数据，入库）
+!tests/fixtures/*.wav
 
 # ---- Python ----
 __pycache__/

@@ -1,6 +1,6 @@
 # 测试套件
 
-99 项单测，覆盖 MVP 全部 feature + V2 防窒息状态机 + 推理后端抽象。运行 < 1s，峰值内存 ~57MB。
+111 项测试（106 单测 + 5 e2e），覆盖 MVP 全部 feature + V2 防窒息状态机 + 推理后端抽象 + mel 预处理 + 真实音频端到端。单测 < 1s，含 e2e 约 1.5s。
 
 ## 运行
 
@@ -28,6 +28,18 @@
 | 健康监测 | `test_health.py` | 7 | 状态优先级（disconnected>degraded>healthy）、推理 stale、恢复 |
 | MQTT 客户端 | `test_mqtt_client.py` | 9 | LWT 注册、HA Discovery、crying 发布(RETAIN/event)、心跳 |
 | 防窒息 FSM | `test_alarm_fsm.py` | 15 | PENDING/ALARM/CLEAR 转换、10s 持续、unknown 复位、回调 |
+| mel 预处理 | `test_mel_frontend.py` | 7 | 输出形状 (1,1,96,64)、静音常量、信号方差、短输入补零、长输入截断、float32、确定性 |
+| e2e 哭声检测 | `test_e2e_cry_detection.py` | 5 | 真实 wav→mel→OpenVINO 管道（`@pytest.mark.e2e`，需真实模型+openvino，否则 skip） |
+
+## e2e 测试说明
+
+`test_e2e_cry_detection.py` 是**端到端**测试，加载真实 YAMNet ONNX 权重 + 真实 openvino 库 + 真实婴儿哭声音频 fixture（`tests/fixtures/baby_cry_41169.wav`），验证 wav→mel→推理管道。与单测的区别：
+- 加载真实推理库（~1GB 内存），所以用 `@pytest.mark.e2e` 标记，可单独跳过
+- 依赖 `models/yamnet/yamnet.onnx`（权重不入库，按需下载）—— 不存在则自动 skip
+- 验证管道正确性（能读音频、mel 形状对、推理产合法概率），**不断言"必须检测到哭声"**——哭声置信度依赖 mel 参数与训练时是否对齐，属模型评测范畴（见 DESIGN.md §10）
+
+运行 e2e：`.venv/bin/python -m pytest tests/test_e2e_cry_detection.py -v`
+跳过 e2e：`.venv/bin/python -m pytest tests/ -m "not e2e"`
 
 ## 关键工程教训：OOM 根因与规避
 
