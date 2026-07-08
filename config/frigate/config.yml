@@ -42,11 +42,16 @@ record:
 # ============================================================================
 # 摄像头定义
 # ============================================================================
+# ⚠️ Frigate 重要约束（见 docs §5.1.4）：
+#   1. 摄像头名（cameras: 下的 key）必须是字面值，不能用 ${VAR}——Frigate 不替换 YAML 键名。
+#   2. ${VAR} 仅替换「值字段」（如 RTSP 路径、MQTT 凭据），且变量须加 FRIGATE_ 前缀
+#      并通过 docker-compose 的 environment 注入。
+#   3. 改摄像头名后须同步更新：go2rtc.streams 的 key、HA 自动化里的实体名。
 cameras:
-  ${CAM01_ID}:
+  nursery_cam_01:
     ffmpeg:
       inputs:
-        - path: ${CAM01_RTSP_URL}
+        - path: ${FRIGATE_CAM01_RTSP_URL}
           input_args: preset-rtsp-generic
           roles:
             - record
@@ -71,10 +76,10 @@ cameras:
     # go2rtc：局域网 WebRTC 低延迟预览（<500ms，§5.1.3）
     go2rtc:
       streams:
-        ${CAM01_ID}: ${CAM01_RTSP_URL}
+        nursery_cam_01: ${FRIGATE_CAM01_RTSP_URL}
       webrtc:
         candidates:
-          - ${CAM01_HOST:-192.168.1.10}:8555
+          - ${FRIGATE_WEBRTC_HOST:-192.168.1.10}:8555
 
 # go2rtc 全局 WebRTC 端口（与 compose 端口映射一致）
 go2rtc:

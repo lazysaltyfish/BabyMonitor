@@ -1,4 +1,4 @@
-# 输入布尔：报警通道 T2 蜂鸣器控制 + 静音按钮（见 automations.yaml）
+# 输入布尔：报警通道 T2 蜂鸣器控制（见 automations.yaml）
 # 蜂鸣器实体由自动化通过智能插座集成接入，这里仅作逻辑中转
 buzzer_pulse:
   name: 蜂鸣器脉冲
@@ -7,8 +7,3 @@ buzzer_pulse:
 buzzer_continuous:
   name: 蜂鸣器持续鸣响
   icon: mdi:alarm-light
-
-# 手动静音/复位按钮（防窒息报警人工确认用）
-bm_silence:
-  name: 静音报警
-  icon: mdi:bell-off

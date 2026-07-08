@@ -105,24 +105,58 @@ class MQTTClient:
 
     # ------------------------------------------------------------------
     def publish_discovery(self) -> None:
-        """发布 HA MQTT Discovery：crying 二进制传感器。"""
+        """发布 HA MQTT Discovery：crying + 健康状态实体。
+
+        实体命名约定（HA 实体 ID 由 node_id + object_id 拼成）：
+          - binary_sensor.{cam}_crying         啼哭状态
+          - binary_sensor.bm_{service}_health  本服务健康（看门狗用）
+        见 docs/DESIGN.md §3.3、§5.4.3。
+        """
         cam = self.camera_id
-        cfg = {
-            "name": f"{cam} 哭声",
-            "uniq_id": f"{cam}_crying",
-            "state_topic": C.topic_status(cam, "crying"),
-            "value_template": "{{ 'OFF' if value == 'off' else 'ON' }}",
-            "payload_on": "on",
-            "payload_off": "off",
-            "device_class": "sound",
-            "device": {
-                "identifiers": [cam],
-                "name": cam,
-                "model": "BabyMonitor Camera",
-            },
+        device = {
+            "identifiers": [cam],
+            "name": cam,
+            "model": "BabyMonitor Camera",
         }
+
+        # 1) crying 二进制传感器
+        self._publish_one_discovery(
+            "binary_sensor", cam, "crying",
+            {
+                "name": f"{cam} 哭声",
+                "uniq_id": f"{cam}_crying",
+                "state_topic": C.topic_status(cam, "crying"),
+                "value_template": "{{ 'OFF' if value == 'off' else 'ON' }}",
+                "payload_on": "on",
+                "payload_off": "off",
+                "device_class": "sound",
+                "device": device,
+            },
+        )
+
+        # 2) 本服务健康（看门狗监听）：online=ON, offline/degraded=OFF
+        # HA 实体 ID = binary_sensor.bm_{service}_health
+        health_node = "bm"
+        self._publish_one_discovery(
+            "binary_sensor", health_node, f"{self.service}_health",
+            {
+                "name": f"{self.service} 健康",
+                "uniq_id": f"bm_{self.service}_health",
+                "state_topic": C.topic_health(cam, self.service),
+                "value_template": "{{ 'ON' if value_json.value == 'online' else 'OFF' }}",
+                "payload_on": "ON",
+                "payload_off": "OFF",
+                "device_class": "connectivity",
+                "device": {
+                    "identifiers": ["babymonitor_system"],
+                    "name": "BabyMonitor 系统",
+                },
+            },
+        )
+
+    def _publish_one_discovery(self, component, node, obj_id, cfg) -> None:
         self._client.publish(
-            C.discovery_topic("binary_sensor", cam, "crying"),
+            C.discovery_topic(component, node, obj_id),
             payload=json.dumps(cfg),
             qos=C.QOS_AT_LEAST_ONCE,
             retain=True,

@@ -1,0 +1,5 @@
+# 输入按钮：一次性触发（按一次记一次）
+# 手动静音/复位按钮（防窒息报警人工确认用，见 automations.yaml bm_suffocation_clear）
+bm_silence:
+  name: 静音报警
+  icon: mdi:bell-off

@@ -83,6 +83,27 @@ class TestDiscovery:
                 found = True
         assert found, "未发布 crying discovery"
 
+    def test_on_connect_publishes_both_crying_and_health(self, mock_mqtt):
+        """连接成功时应同时发布 crying + 服务健康两个 discovery（看门狗依赖后者）。"""
+        client = make_client(mock_mqtt)
+        client._on_connect(mock_mqtt, None, None, 0, None)
+        topics = [c.args[0] for c in mock_mqtt.publish.call_args_list]
+        assert any("/crying/config" in t for t in topics)
+        assert any("audio-cry-detect_health/config" in t for t in topics), \
+            "未发布健康 discovery（看门狗会失效）"
+
+    def test_health_discovery_uses_connectivity_class(self, mock_mqtt):
+        """健康实体用 device_class=connectivity，online=ON/offline=OFF。"""
+        client = make_client(mock_mqtt)
+        client._on_connect(mock_mqtt, None, None, 0, None)
+        for c in mock_mqtt.publish.call_args_list:
+            if "health/config" in c.args[0]:
+                cfg = payload_from_call(c)
+                assert cfg["device_class"] == "connectivity"
+                assert "ON" in cfg["value_template"]
+                return
+        assert False, "未找到 health discovery"
+
     def test_on_connect_failure_no_discovery(self, mock_mqtt):
         client = make_client(mock_mqtt)
         client._on_connect(mock_mqtt, None, None, 5, None)  # reason_code != 0

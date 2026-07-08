@@ -49,22 +49,28 @@ BabyMonitor/
 ```bash
 # 1. 克隆 + 配置
 cp .env.example .env
-# 编辑 .env：填摄像头 RTSP URL、MQTT 凭据、RENDER_GID（getent group render）
+# 编辑 .env：填摄像头 RTSP URL、MQTT 凭据、RENDER_GID（getent group render）、CAM01_HOST（宿主机内网 IP）
 
-# 2. 生成 Mosquitto 密码文件
+# 2. 生成 YAMNet 哭声检测模型（音频微服务依赖，缺则容器崩溃重启）
+#    需要 Python + 联网（从 TF Hub 拉权重），约下载 20MB：
+pip install tensorflow tensorflow-hub tf2onnx onnxruntime
+python scripts/convert_yamnet_tflite_to_onnx.py
+#    产出 models/yamnet/yamnet.onnx + yamnet_labels.txt
+
+# 3. 生成 Mosquitto 密码文件（需本地 mosquitto_passwd 或 docker，二选一）
 bash scripts/gen_mosquitto_passwords.sh
 
-# 3. 启动全栈
+# 4. 启动全栈
 docker compose up -d
 
-# 4. 健康检查
+# 5. 健康检查
 bash scripts/healthcheck.sh
 
-# 5. 访问 Home Assistant
+# 6. 访问 Home Assistant
 #    http://<宿主机IP>:8123  完成引导
-#    在「集成」里确认 MQTT 集成自动发现实体
+#    在「集成」里确认 MQTT 集成自动发现实体（哭声、系统健康、看门狗）
 
-# 6. （可选）框选婴儿床 ROI
+# 7. （可选）框选婴儿床 ROI
 #    编辑 config/frigate/config.yml 的 cameras.*.zones.crib，然后：
 #    docker compose restart frigate
 ```

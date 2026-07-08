@@ -10,12 +10,9 @@ homeassistant:
   elevation: 0
   unit_system: metric
   time_zone: !secret ha_timezone
-  # 安全免责声明：启动时在日志强提示（见 §0 / §5.3.3）
-  packages: !include_dir_named packages/
 
 # 启用组件
-frontend:
-  themes: !include_dir_merge_named themes/
+frontend: {}
 lovelace:
   mode: yaml
   dashboards:
@@ -26,7 +23,8 @@ lovelace:
       show_in_sidebar: true
       filename: dashboards/babymonitor.yaml
 
-# MQTT —— 连接本地 Mosquitto，开启 Discovery 自动注册实体
+# MQTT —— 连接本地 Mosquitto，开启 Discovery + 系统看门狗实体
+# 看门狗：healthcheck.sh 发布到 babymonitor/system/alarm/watchdog（RETAIN）
 mqtt:
   broker: mosquitto
   port: 1883
@@ -34,12 +32,19 @@ mqtt:
   password: !secret ha_mqtt_pass
   discovery: true
   discovery_prefix: homeassistant
+  binary_sensor:
+    - name: "系统看门狗"
+      unique_id: bm_system_watchdog
+      state_topic: "babymonitor/system/alarm/watchdog"
+      value_template: "{{ 'ON' if value_json.value == 'degraded' else 'OFF' }}"
+      device_class: problem
 
 # 自动化（啼哭提醒 / 防窒息报警 / 看门狗告警，见 §5.3.2 + §5.4）
 automation: !include automations.yaml
 
 # 通知/输入等
 input_boolean: !include input_boolean.yaml
+input_button: !include input_button.yaml
 sensor: !include sensors.yaml
 
 # HTTP（仅内网；远程访问走 VPN，禁止公网暴露，见 §5.5）

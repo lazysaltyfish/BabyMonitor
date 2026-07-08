@@ -48,6 +48,11 @@ services:
       - frigate_media:/media/frigate
       - /etc/localtime:/etc/localtime:ro
     env_file: .env
+    # Frigate 仅识别 FRIGATE_ 前缀变量用于 ${VAR} 替换（见 config.yml 注释）。
+    # 这里把 .env 的变量映射成 FRIGATE_ 前缀注入容器。
+    environment:
+      - FRIGATE_CAM01_RTSP_URL=${CAM01_RTSP_URL}
+      - FRIGATE_WEBRTC_HOST=${CAM01_HOST}
     ports:
       - "5000:5000"   # Frigate Web UI
       - "8554:8554"   # go2rtc RTSP
