@@ -48,7 +48,9 @@ def main() -> int:
         onnx_path=cfg["model"]["onnx_path"],
         labels_path=cfg["model"]["labels_path"],
         cry_classes=cfg["model"]["cry_classes"],
-        execution_providers=cfg["model"]["execution_providers"],
+        backend=cfg["model"].get("backend", "onnxruntime"),
+        backend_opts=cfg["model"].get("backend_opts"),
+        input_mode=cfg["model"].get("input_mode", "waveform"),
     )
     smoothing = CrySmoothing(SmoothingConfig(
         window_sec=cfg["smoothing"]["window_sec"],

@@ -27,10 +27,16 @@ frigate_media/
 # ---- 模型权重（体积大，按需下载/转换）----
 models/yamnet/*.onnx
 models/yamnet/*.tflite
+models/yamnet/*.txt
 !models/yamnet/.gitkeep
 models/suffocation_openvino/*.bin
 models/suffocation_openvino/*.xml
 !models/suffocation_openvino/.gitkeep
+
+# 下载的原始模型/音频文件（根目录，按需下载，不入库）
+*.onnx
+*.wav
+*:Zone.Identifier
 
 # ---- Python ----
 __pycache__/

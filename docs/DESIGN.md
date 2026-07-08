@@ -96,7 +96,7 @@
 | 消息中间件 | Eclipse Mosquitto | ≥2.0，强制鉴权 + 可选 TLS |
 | 视频 NVR | Frigate（Intel Docker 镜像 `ghcr.io/blakeblackshear/frigate`） | ≥0.13 |
 | AI 推理引擎（V2） | Intel OpenVINO Toolkit（推理微服务内） | ≥2024.0 |
-| 音频分析微服务 | 自研 Python（ONNX Runtime + OpenVINO EP） | 见 §5.3 |
+| 音频分析微服务 | 自研 Python（可切换后端：OpenVINO 原生 / ONNX Runtime） | 见 §5.3 |
 | 防窒息推理微服务（V2） | 自研 Python（OpenVINO Python API） | 见 §6 |
 | 报警硬件 | 智能插座 + 蜂鸣器 / Zigbee 蜂鸣器 | 见 §8 |
 
@@ -333,6 +333,9 @@ RTSP 音频流 ──FFmpeg 持久拉流──► PCM (16kHz/mono/S16LE) ──�
 #### 5.2.3 YAMNet 推理（`yamnet_inference.py`）
 
 > 运行时统一：v1.0 的「TFLite/ONNX」二选一含糊不清。v1.1 统一用 **ONNX Runtime + OpenVINO EP**，与 V2 视频侧运行时一致，减少依赖。见 §14.5。
+> **v1.2 修订**：进一步抽象为**可切换后端**（`src/backends/`）——`config.model.backend` 选 `openvino`（原生 OpenVINO，与 V2 完全统一运行时）或 `onnxruntime`（EP 列表）。两者都能直接读 ONNX，无需转换。`yamnet_inference.py` 不再直接 import 推理库，改委托 backend，业务逻辑（标签解析、PCM 归一化、置信度聚合）与后端解耦。
+>
+> **环境结论（WSL2 + Intel Iris 核显）**：实测宿主机与容器内 OpenVINO `available_devices=['CPU','GPU']`——iGPU **可用**（经 OpenCL/Level Zero 走 `/dev/dxg`，`device: GPU` 直接生效）。容器内 GPU 直通须：挂 `/dev/dxg` + `/usr/lib/wsl`、镜像用 ubuntu base 装 Intel graphics repo 的 NEO 运行时、设 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`（见 §9 部署注、Dockerfile）。`device: GPU` 不可用时仍自动回退 CPU，无副作用。
 
 - 模型：预训练 YAMNet（TF/Keras → TFLite → 由 `scripts/convert_yamnet_tflite_to_onnx.py` 转 ONNX）。
 - **输入约束（实现关键，最容易踩坑）**：
@@ -340,7 +343,10 @@ RTSP 音频流 ──FFmpeg 持久拉流──► PCM (16kHz/mono/S16LE) ──�
   - 每个推理片段 **0.96 秒**；
   - 默认每 **0.48 秒** 滑动一帧（50% overlap）。
 - 输出：521 类，重点提取 `Crying, sobbing`、`Screaming`、`Wail, moan` 等类别置信度，做归并与最大值聚合。
-- ONNX Runtime Provider 顺序：`OpenVINOExecutionProvider` → `CPUExecutionProvider`（无 iGPU 时回退 CPU）。
+- 后端选择（`config.model.backend`）：
+  - `openvino`（默认）：原生 OpenVINO，`device` 不可用时回退 CPU（与 V2 `openvino_inference.py` 一致）；
+  - `onnxruntime`：EP 优先级 `OpenVINOExecutionProvider` → `CPUExecutionProvider`（过滤不支持的 EP）。
+- 环境验证：`python scripts/verify_inference.py`（用 dummy ONNX 验证两个后端能否加载/推理，打印设备列表与延迟）。
 
 #### 5.2.4 滑动窗口平滑（`smoothing.py`）
 
@@ -698,6 +704,10 @@ volumes:
 
 10. **§14.10 — 多项章节缺失（🟡，新增）**
     - 修订：新增 §3 消息契约、§4 延迟/SLA、§7 数据留存、§8 BOM、§9 部署、§10 评测、§11 计划、§12 风险登记、§13 术语。
+
+11. **v1.2 — 推理后端抽象化 + 容器 GPU 打通（🟡）**
+    - 背景：实测 WSL2 + Intel Iris 核显 iGPU 经 OpenCL/Level Zero（`/dev/dxg`）**可用**，宿主机与容器内 OpenVINO 均 `['CPU','GPU']`。容器 GPU 三个根因已修：基础镜像须 ubuntu（Debian 无 `intel-opencl-icd`）、用 Intel graphics repo、设 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`（NEO 要 dlopen libdxcore.so）。
+    - 修订：音频服务从「直接 import onnxruntime」重构为**可切换后端抽象**（`src/backends/`，§5.2.3）：`openvino`（原生，与 V2 统一运行时）或 `onnxruntime`（EP 列表）。PCM 归一化提取为纯函数。默认 `device: GPU`，不可用时自动回退 CPU。
 
 ---
 

@@ -8,7 +8,13 @@ camera:
   # FFmpeg 拉流参数
   ffmpeg:
     # -rtsp_transport tcp 更稳定（UDP 易丢包导致杂音误判）
-    extra_input_args: ["-rtsp_transport", "tcp", "-stimeout", "5000000"]
+    # -stimeout（微秒）：RTSP socket IO 超时。注意版本差异——
+    #   FFmpeg 4.x 用 -stimeout（audio 镜像基于 ubuntu22.04 = 4.4）；
+    #   FFmpeg ≥5 废弃 -stimeout，改 -timeout（语义不同，勿混用）。
+    # -use_wallclock_as_timestamps 1：用墙钟时间戳替代流时间戳——TP-Link 等摄像头
+    #   音频 PTS/DTS 紊乱，会导致 FFmpeg 管道模式（写 stdout）因 dts 倒退而断连
+    extra_input_args: ["-rtsp_transport", "tcp", "-stimeout", "5000000",
+                       "-use_wallclock_as_timestamps", "1"]
 
 # ---- 音频预处理 ----
 audio:
@@ -27,10 +33,25 @@ model:
     - "Crying, sobbing"
     - "Screaming"
     - "Wail, moan"
-  # ONNX Runtime 执行提供者优先级
-  execution_providers:
-    - "OpenVINOExecutionProvider"
-    - "CPUExecutionProvider"
+  # 输入模式（v1.3）：waveform | mel
+  # - waveform: 模型吃原始波形（mel 预处理 bake 进图）
+  # - mel:      模型吃 log-mel (1,1,96,64)，前端做 PCM→mel（见 mel_frontend.py）
+  #   下载的 YamNet.onnx（输入 audio[1,1,96,64]）用 mel
+  input_mode: mel
+  # 推理后端（v1.2）：openvino | onnxruntime
+  # - openvino:   原生 OpenVINO（device: GPU 用 Intel iGPU；不可用自动回退 CPU）
+  # - onnxruntime: ONNX Runtime + execution_providers（EP）
+  backend: openvino
+  backend_opts:
+    # openvino 选项：device 不可用时自动回退 CPU
+    # 宿主机与容器内（WSL2+Intel）实测 ['CPU','GPU']，GPU 可用。
+    # 但 OpenVINO GPU 插件在 WSL2 下持有 compiled model 时后台 spin，idle 占 ~1.5 核；
+    # 本模型轻量（推理 3-4ms），GPU 无加速收益，故默认 CPU。换到裸机可改 GPU。
+    device: CPU
+    # onnxruntime 选项（backend: onnxruntime 时生效，按优先级，过滤不支持的 EP）：
+    # execution_providers:
+    #   - "OpenVINOExecutionProvider"
+    #   - "CPUExecutionProvider"
 
 # ---- 滑动窗口平滑（防误报，§5.2.4）----
 smoothing:

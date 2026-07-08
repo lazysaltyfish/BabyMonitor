@@ -37,7 +37,9 @@ gen_via_local() {
   mosquitto_passwd -c -b "$PW_FILE" "$MQTT_USER"         "$MQTT_PASSWORD"
   mosquitto_passwd    -b "$PW_FILE" "$FRIGATE_MQTT_USER" "$FRIGATE_MQTT_PASS"
   mosquitto_passwd    -b "$PW_FILE" "$HA_MQTT_USER"      "$HA_MQTT_PASS"
-  chmod 640 "$PW_FILE"
+  # 644：mosquitto 容器进程以 mosquitto 用户（uid 1883）运行，不属 root 组，
+  # 640 会 "Unable to open pwfile"。644 让其可读。
+  chmod 644 "$PW_FILE"
 }
 
 gen_via_docker() {
@@ -55,7 +57,10 @@ gen_via_docker() {
       mosquitto_passwd -c -b /out/passwords '$MQTT_USER'         '$MQTT_PASSWORD'
       mosquitto_passwd    -b /out/passwords '$FRIGATE_MQTT_USER' '$FRIGATE_MQTT_PASS'
       mosquitto_passwd    -b /out/passwords '$HA_MQTT_USER'      '$HA_MQTT_PASS'
-      chmod 640 /out/passwords
+      # 644 + chown：容器内以 root 生成，但 mosquitto 进程以 uid 1883 运行；
+      # 宿主机文件若留 root 属主 + 640 会无法读取。见 gen_via_local 注释。
+      chmod 644 /out/passwords
+      chown 1000:1000 /out/passwords 2>/dev/null || true
     "
 }
 

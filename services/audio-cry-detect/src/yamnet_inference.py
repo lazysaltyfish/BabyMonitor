@@ -1,5 +1,5 @@
 """
-YAMNet ONNX 推理（见 docs/DESIGN.md §5.2.3）。
+YAMNet 推理（见 docs/DESIGN.md §5.2.3）。
 
 输入约束（关键）：
 - 16 kHz 单声道 S16LE PCM；
@@ -10,6 +10,16 @@ YAMNet ONNX 推理（见 docs/DESIGN.md §5.2.3）。
   scripts/convert_yamnet_tflite_to_onnx.py 时确保波形入图。
 
 输出：521 类概率；本模块聚焦哭声相关类别，聚合为单一 confidence。
+
+运行时后端（v1.2 抽象）：不再直接 import onnxruntime，而是通过
+backends.get_backend() 按 config.model.backend 选择：
+- "openvino"   原生 OpenVINO（CPU，有 /dev/dri 时上 iGPU）
+- "onnxruntime" ONNX Runtime + EP 列表
+两者都能直接读 ONNX，无需转换。详见 src/backends/__init__.py。
+
+输入模式（config.model.input_mode，v1.3）：
+- "waveform"  模型吃原始波形（mel 预处理 bake 进图，TF Hub Keras 版默认）
+- "mel"       模型吃 log-mel 频谱 (1,1,96,64)，需前端做 PCM→mel（见 mel_frontend.py）
 """
 from __future__ import annotations
 
@@ -17,18 +27,33 @@ import logging
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
+
+from .backends import get_backend
+from .mel_frontend import pcm_to_logmel
 
 log = logging.getLogger(__name__)
+
+# 满幅 int16 归一化系数：32768.0（int16 范围 [-32768, 32767]）
+_PCM_NORM = 32768.0
 
 
 class YAMNetNotLoaded(RuntimeError):
     pass
 
 
+def _pcm_int16_to_float32(pcm_int16: bytes) -> np.ndarray:
+    """S16LE PCM 字节 → float32 波形（范围 [-1, 1]）。
+
+    提为独立纯函数，便于单测且与推理后端解耦。
+    """
+    return np.frombuffer(pcm_int16, dtype=np.int16).astype(np.float32) / _PCM_NORM
+
+
 class YAMNetInference:
     def __init__(self, onnx_path: str, labels_path: str, cry_classes: list[str],
-                 execution_providers: list[str] | None = None) -> None:
+                 backend: str = "onnxruntime",
+                 backend_opts: dict | None = None,
+                 input_mode: str = "waveform") -> None:
         self.onnx_path = Path(onnx_path)
         self.labels_path = Path(labels_path)
         self.cry_classes = cry_classes
@@ -38,21 +63,20 @@ class YAMNetInference:
                 "请先运行 scripts/convert_yamnet_tflite_to_onnx.py，"
                 "或下载预训练权重到 models/yamnet/。"
             )
-        providers = execution_providers or ["CPUExecutionProvider"]
-        # 过滤掉当前 onnxruntime 不支持的 EP（避免启动报错）
-        available = ort.get_available_providers()
-        providers = [p for p in providers if p in available] or ["CPUExecutionProvider"]
-        log.info("ONNX Runtime 使用的执行提供者：%s", providers)
-
-        self.session = ort.InferenceSession(
-            str(self.onnx_path), providers=providers
-        )
-        self.input_name = self.session.get_inputs()[0].name
+        # 输入模式：waveform（原始波形入图）或 mel（前端做 PCM→log-mel）
+        if input_mode not in ("waveform", "mel"):
+            raise ValueError(f"input_mode 须为 waveform|mel，得到 {input_mode!r}")
+        self.input_mode = input_mode
+        # 构造推理后端（onnxruntime / openvino），按 config 选择
+        self.backend = get_backend(backend, str(self.onnx_path), backend_opts)
+        # 兼容旧测试：onnxruntime 后端暴露 .session，供历史断言读取
+        self.session = getattr(self.backend, "session", None)
+        self.input_name = getattr(self.backend, "input_name", None)
         self.labels = self._load_labels()
         self.cry_indices = self._resolve_cry_indices()
         log.info(
-            "YAMNet 加载完成，标签数=%d，哭声相关类别索引=%s",
-            len(self.labels), self.cry_indices,
+            "YAMNet 加载完成（后端=%s），标签数=%d，哭声相关类别索引=%s",
+            backend, len(self.labels), self.cry_indices,
         )
 
     # ------------------------------------------------------------------
@@ -84,12 +108,9 @@ class YAMNetInference:
 
         聚合策略：在哭声相关类别上取最大概率（召回优先）。
         """
-        wav = np.frombuffer(pcm_int16, dtype=np.int16).astype(np.float32) / 32768.0
-        # YAMNet 期望形状 (n,) 或 (1, n) 的波形
-        outputs = self.session.run(None, {self.input_name: wav})
-        # YAMNet ONNX 输出形状通常为 (1, num_classes)
-        probs = outputs[0]
-        if probs.ndim == 2:
-            probs = probs[0]
+        wav = _pcm_int16_to_float32(pcm_int16)
+        # mel 输入版模型需先做 PCM → log-mel (1,1,96,64)；waveform 版直接喂原始波形
+        x = pcm_to_logmel(wav) if self.input_mode == "mel" else wav
+        probs = self.backend.infer(x)
         # 取哭声类别集合内的最大概率作为该帧置信度
         return float(np.max(probs[self.cry_indices])) if self.cry_indices else 0.0

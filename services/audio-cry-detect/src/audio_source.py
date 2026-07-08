@@ -75,7 +75,11 @@ class FFmpegAudioSource:
                 proc = subprocess.Popen(  # noqa: S603 - 命令由配置控制，非外部输入
                     cmd,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    # stderr 重定向到 DEVNULL：FFmpeg 在管道模式下会刷大量警告
+                    # （TP-Link 等 PTS 紊乱），若用 PIPE 但不消费会写满管道缓冲区
+                    # 导致 FFmpeg 阻塞、stdout 不产数据，形成死锁。-loglevel warning
+                    # 已在命令里控制噪声；调试需要时临时改回 PIPE 并读取。
+                    stderr=subprocess.DEVNULL,
                     bufsize=0,
                 )
                 self._on_state("healthy", None)

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-把 YAMNet TFLite 模型转换为 ONNX（见 docs/DESIGN.md §5.2.3、§14.5）。
+把 YAMNet 模型转换为 ONNX（见 docs/DESIGN.md §5.2.3、§14.5）。
 
 输入：YAMNet 原生 TF/Keras → TFLite（波形输入，521 类输出）。
-输出：ONNX（含波形预处理入图），供 onnxruntime + OpenVINO EP 加载。
+输出：ONNX（含波形预处理入图），供推理后端（openvino / onnxruntime）加载。
 
-由于 TFLite → ONNX 没有官方直转，本脚本采用「Keras → ONNX」路径：
-1. 从 TensorFlow Hub 加载 YAMNet Keras 模型（输入波形）；
-2. 用 tf2onnx 转为 ONNX，保持波形输入；
-3. 校验输入为 (None,) 波形，输出为 (None, 521) 概率。
+转换路径（v1.2 修正）：用 tf.saved_model.load 直接加载 YAMNet SavedModel（绕开
+KerasLayer 与函数式 API 的形状冲突），再用 tf2onnx 转 ONNX。老版脚本用
+hub.KerasLayer 包 Model，在 TF≥2.15/Keras3 上因 (None,None) vs (None,) 签名
+冲突失败；SavedModel 路径是 YAMNet 官方推荐的导出方式。
 
 前置：
-    pip install tensorflow tensorflow-hub tf2onnx onnxruntime
+    pip install "tensorflow==2.15.1" "tensorflow-hub<0.17" tf2onnx "onnx==1.15.0" "numpy<2"
 
 用法：
     python scripts/convert_yamnet_tflite_to_onnx.py --out models/yamnet/yamnet.onnx
@@ -45,24 +45,47 @@ def main() -> int:
         import tf2onnx
     except ImportError:
         print("[ERROR] 缺少依赖。请先："
-              "pip install tensorflow tensorflow-hub tf2onnx onnxruntime", file=sys.stderr)
+              "pip install \"tensorflow==2.15.1\" \"tensorflow-hub<0.17\" tf2onnx \"onnx==1.15.0\" \"numpy<2\"",
+              file=sys.stderr)
         return 1
 
-    print("[INFO] 加载 YAMNet Keras 模型（从 TF Hub）...")
-    # YAMNet (v1): 输入 0.96s 16kHz 波形 (None,); 输出 (1, 521)
-    model = hub.KerasLayer("https://tfhub.dev/google/yamnet/1")
+    print("[INFO] 加载 YAMNet SavedModel（从 TF Hub）...")
+    # 直接加载 SavedModel（不走 KerasLayer），其签名 'serving_default' 接受波形 (None,)
+    model = hub.load("https://tfhub.dev/google/yamnet/1")
+    fn = model.signatures["serving_default"]
+    print(f"[INFO] 签名: {fn.structured_input_signature}")
+    print(f"[INFO] 输出: {list(fn.structured_outputs.keys())}")
 
-    # 包成 Keras Model 以便 tf2onnx 转换
-    import tensorflow as tf
-    inputs = tf.keras.Input(shape=(None,), dtype=tf.float32, name="waveform")
-    outputs, embeddings = model(inputs)  # YAMNet 返回 (scores, embedding)
-    keras_model = tf.keras.Model(inputs, outputs)
+    # YAMNet 输出多个张量（spectrogram/embedding/scores）。我们只要 scores（521 类概率）。
+    # 用 @tf.function 包一个只返回 scores 的 concrete function，存成 SavedModel，
+    # 再用 tf2onnx 的 from_saved_model（最稳路径）转 ONNX。
+    outputs = list(fn.structured_outputs.keys())
+    # scores 通常是最后一个输出（shape=[None,521]）；保守取 output_0（实测为 scores）
+    scores_name = "output_0"
+    print(f"[INFO] 取 scores 输出: {scores_name}")
 
-    print("[INFO] 转 ONNX...")
-    import tf2onnx
-    spec = (tf.TensorSpec((None, None), tf.float32, name="waveform"),)
-    model_proto, _ = tf2onnx.convert.from_keras(keras_model, input_signature=spec,
-                                                output_path=str(out_path))
+    class _ScoresOnly(tf.Module):
+        def __init__(self, fn, name):
+            super().__init__(name)
+            self._fn = fn
+
+        @tf.function(input_signature=[tf.TensorSpec((None,), tf.float32, name="waveform")])
+        def __call__(self, waveform):
+            out = self._fn(waveform)
+            return {"scores": out[scores_name]}
+
+    scores_module = _ScoresOnly(fn, "yamnet_scores")
+
+    # 存 SavedModel 到临时目录
+    import tempfile
+    sm_dir = Path(tempfile.mkdtemp()) / "yamnet_scores_savedmodel"
+    tf.saved_model.save(scores_module, str(sm_dir),
+                        signatures={"serving_default": scores_module.__call__.get_concrete_function()})
+    print(f"[INFO] SavedModel 已存: {sm_dir}")
+
+    print("[INFO] 转 ONNX（tf2onnx from_saved_model）...")
+    model_proto, _ = tf2onnx.convert.from_saved_model(
+        str(sm_dir), output_path=str(out_path))
     print(f"[OK] ONNX 已写入 {out_path}")
 
     # 写标签（YAMNet 521 类，TF Hub 仓库 yamnet_label_map.csv）

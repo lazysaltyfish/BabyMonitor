@@ -97,13 +97,15 @@ services:
       - ./models/yamnet:/models/yamnet:ro
       - ./services/audio-cry-detect/config.example.yaml:/app/config.yaml:ro
       - audio_segments:/data/segments  # 啼哭事件片段落盘（可选）
+      - /usr/lib/wsl:/usr/lib/wsl:ro   # WSL GPU 驱动库（/dev/dxg 配套）
     depends_on:
       - mosquitto
-    # ONNX Runtime OpenVINO EP 可用 iGPU 时受益；MVP CPU 亦可
+    # 推理后端由 config.model.backend 选择（openvino|onnxruntime）。
+    # WSL2+Intel iGPU 容器内 GPU 直通：挂 /dev/dxg + /usr/lib/wsl（libdxcore.so），
+    # 镜像内装 Intel NEO 运行时（见 Dockerfile），LD_LIBRARY_PATH 由 Dockerfile 设。
+    # 实测容器内 OpenVINO available_devices=['CPU','GPU']，GPU 可用。
     devices:
-      - /dev/dri:/dev/dri
-    group_add:
-      - "${RENDER_GID:-104}"
+      - /dev/dxg:/dev/dxg
 
   # ----------------------------------------------------------------------------
   # V2：防窒息推理微服务（默认注释，启用见 docs/DESIGN.md §6）
