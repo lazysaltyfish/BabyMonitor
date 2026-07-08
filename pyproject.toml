@@ -1,0 +1,50 @@
+[project]
+name = "babymonitor"
+version = "0.1.0"
+description = "宝宝安全健康智能监控系统（Intel 平台）—— 见 docs/DESIGN.md"
+requires-python = ">=3.11"
+
+# 运行时依赖按微服务拆分，见 services/*/requirements.txt。
+# 这里仅声明开发/测试依赖（uv pip install -e 时不拉运行时）。
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-mock>=3.12",
+    "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",  # 防止挂起测试无限占用内存（曾导致 OOM）
+]
+audio = [
+    "onnxruntime>=1.17,<2.0",
+    "numpy>=1.24,<2.0",
+    "paho-mqtt>=2.0,<3.0",
+    "pyyaml>=6.0",
+]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests", "services"]
+python_files = ["test_*.py"]
+# 让 services/ 下模块可被 import（src 包名 + shared 契约）
+pythonpath = [
+    "services/audio-cry-detect",
+    "services/anti-suffocation",
+    "services/shared",
+]
+markers = [
+    "e2e: 端到端测试（可能需要 docker，无则自动 skip）",
+    "unit: 纯逻辑单测，无外部依赖",
+]
+addopts = "-ra --strict-markers"
+# 超时保障：任何单测超过 10s 即视为挂起，终止（防 OOM）。
+# 历史：test_yamnet 曾因真 import onnxruntime(~1GB) 在受限机器 OOM；
+# 现已用 sys.modules mock 完全规避，但保留 timeout 作为兜底。
+timeout = 10
+timeout_method = "thread"
+
+[tool.coverage.run]
+source = ["services/audio-cry-detect/src", "services/anti-suffocation/src", "services/shared"]
+omit = ["*/__pycache__/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

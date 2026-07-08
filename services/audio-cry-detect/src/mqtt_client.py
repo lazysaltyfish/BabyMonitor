@@ -57,7 +57,7 @@ class MQTTClient:
         self._client.will_set(
             health_topic,
             payload=json.dumps(
-                C.make_payload(camera_id, service, "offline", metadata={"lwt": True})
+                C.make_payload(camera_id, service, "offline", lwt=True)
             ),
             qos=C.QOS_AT_LEAST_ONCE,
             retain=False,
@@ -95,7 +95,7 @@ class MQTTClient:
                     topic,
                     payload=json.dumps(
                         C.make_payload(self.camera_id, self.service, "online",
-                                       metadata={"ts": _now_iso()})
+                                       ts=_now_iso())
                     ),
                     qos=C.QOS_AT_LEAST_ONCE,
                 )
