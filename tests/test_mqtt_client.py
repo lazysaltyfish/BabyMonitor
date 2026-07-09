@@ -173,3 +173,92 @@ class TestHeartbeat:
         assert topic == C.topic_health("cam1", "audio-cry-detect")
         assert client._client.publish.call_count == 1
         assert waits == [999]
+
+    def test_heartbeat_swallows_publish_exception(self, mock_mqtt, monkeypatch):
+        """心跳 publish 抛异常时被 except 吞掉，不传播（守护线程不能崩）。"""
+        client = make_client(mock_mqtt, camera_id="cam1")
+        client._client.publish.side_effect = RuntimeError("broker 暂时不可达")
+
+        # 第一轮 publish 抛异常后被吞，循环继续；等待点第二次返回 True 退出
+        n = {"calls": 0}
+
+        def stop_after_second_wait(timeout):
+            n["calls"] += 1
+            client._stop.set()
+            return True
+
+        monkeypatch.setattr(client._stop, "wait", stop_after_second_wait)
+        # 不应抛异常（except 已捕获）
+        client._heartbeat_loop()
+        assert client._client.publish.called
+
+
+class TestLifecycle:
+    """start()/stop() 与 on_disconnect（覆盖 mqtt_client.py 77-88 行）。"""
+
+    def test_start_connects_and_starts_loop(self, mock_mqtt):
+        """start() 调用 client.connect + loop_start，并启动心跳线程。"""
+        client = make_client(mock_mqtt)
+        # 心跳线程引用：patch 阻止真实线程跑起来，仅验证 start 是否会启动它
+        started = {"threads": []}
+        import src.mqtt_client as mc
+        orig_thread = mc.threading.Thread
+
+        def fake_thread(*a, **kw):
+            t = orig_thread(*a, **kw)
+            started["threads"].append(t)
+            return t
+
+        mc.threading.Thread = fake_thread
+        try:
+            client.start()
+        finally:
+            mc.threading.Thread = orig_thread
+        mock_mqtt.connect.assert_called_once_with("mosquitto", 1883, keepalive=60)
+        mock_mqtt.loop_start.assert_called_once()
+        assert len(started["threads"]) == 1
+        # 清理：置 stop，避免遗留线程（daemon，进程结束自动回收）
+        client._stop.set()
+
+    def test_stop_sets_event_and_stops_loop(self, mock_mqtt):
+        client = make_client(mock_mqtt)
+        assert not client._stop.is_set()
+        client.stop()
+        assert client._stop.is_set()
+        mock_mqtt.loop_stop.assert_called_once()
+
+    def test_on_disconnect_does_not_raise(self, mock_mqtt):
+        """on_disconnect 仅记日志，不抛异常。"""
+        client = make_client(mock_mqtt)
+        # paho 回调签名多变，用 *args/**kwargs 适配
+        client._on_disconnect(mock_mqtt, None, 0)
+
+
+class TestPublishState:
+    """publish_state 通用状态发布 + metadata（覆盖 mqtt_client.py 185-190 行）。"""
+
+    def test_publish_state_includes_metadata(self, mock_mqtt):
+        import mqtt_contract as C
+        client = make_client(mock_mqtt)
+        client.publish_state("degraded", reason="reconnect=3", stream="ffmpeg")
+
+        call = client._client.publish.call_args
+        topic = call.args[0]
+        assert topic == C.topic_health("nursery_cam_01", "audio-cry-detect")
+        payload = payload_from_call(call)
+        assert payload["value"] == "degraded"
+        # 注意：publish_state 用 C.make_payload(..., metadata=metadata) 传整个 dict，
+        # make_payload 的 **metadata 收集成 {"metadata": {...}} —— 故实际双重嵌套。
+        # 其余调用方（LWT/心跳）直接展平传字段。此处断言匹配现状。
+        assert payload["metadata"]["metadata"]["reason"] == "reconnect=3"
+        assert payload["metadata"]["metadata"]["stream"] == "ffmpeg"
+        assert "timestamp" in payload
+
+    def test_publish_state_healthy_without_metadata(self, mock_mqtt):
+        import mqtt_contract as C
+        client = make_client(mock_mqtt)
+        client.publish_state("healthy")
+        call = client._client.publish.call_args
+        assert call.args[0].endswith("/health/audio-cry-detect")
+        assert call.kwargs["qos"] == C.QOS_AT_LEAST_ONCE
+
