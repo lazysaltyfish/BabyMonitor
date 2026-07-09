@@ -5,17 +5,18 @@
 
 基于家用 RTSP/ONVIF 摄像头的私有化、低延迟、**容灾优先**的婴儿安全辅助监控系统。架构与完整设计见 [`docs/DESIGN.md`](docs/DESIGN.md)（v1.1 修订版）。
 
-> **实施状态**：MVP（M1–M4）代码已落地并通过语法/逻辑校验；V2 防窒息微服务为脚手架占位（`alarm_fsm.py` 已完整实现，模型相关模块待训练后填充，见 [`services/anti-suffocation/README.md`](services/anti-suffocation/README.md)）。
+> **实施状态**：MVP 已端到端验证（视频拉流预览、音频哭声检测、HA 看板、看门狗）。T2 本地蜂鸣器暂未接入硬件，报警当前走 T1 手机推送 + T3 看门狗。V2 防窒息微服务为脚手架占位（`alarm_fsm.py` 已完整实现，模型相关模块待训练后填充，见 [`services/anti-suffocation/README.md`](services/anti-suffocation/README.md)）。
 
 ## 架构一览
 
 ```
 摄像头 ──► Frigate(硬解/Motion/ROI/录像/go2rtc) ┐
-   │                                            ├──► Mosquitto MQTT ──► Home Assistant ──► 报警(T1推送/T2蜂鸣器/T3看门狗)
+   │                                            ├──► Mosquitto MQTT ──► Home Assistant ──► 报警(T1推送/T3看门狗)
    └─音频──► 音频微服务(YAMNet 哭声检测)────────┘                                          (容灾优先，fail-loud)
+                                                              T2 蜂鸣器：设计预留，当前未接入硬件
 ```
 
-- **MVP**：CPU 拉流预览、CPU 哭声检测、ROI 动态事件、HA 看板、多通道报警、看门狗
+- **MVP**：CPU 拉流预览、CPU 哭声检测、ROI 动态事件、HA 看板、手机推送报警、看门狗
 - **V2**（未启用）：iGPU 硬解、OpenVINO 独立微服务做睡姿/防窒息周期推理、全家联动
 
 ## 目录结构
@@ -35,6 +36,13 @@ BabyMonitor/
 │   └── shared/                 # 共享 MQTT 契约
 ├── models/                     # 模型权重（不入库）
 └── scripts/                    # 部署/运维脚本
+    ├── gen_mosquitto_passwords.sh       # 生成 MQTT 密码文件
+    ├── healthcheck.sh                  # 健康检查 + 看门狗（cron）
+    ├── install_ha_frigate_integration.sh # 安装 Frigate HA 集成（第三方组件）
+    ├── init_ha_mqtt.sh                 # 创建 HA MQTT 集成 config entry
+    ├── init_ha_frigate.sh              # 创建 HA Frigate 集成 config entry
+    ├── convert_yamnet_tflite_to_onnx.py # YAMNet 模型转换
+    └── verify_inference.py             # 推理验证
 ```
 
 ## 快速开始（MVP）
@@ -72,8 +80,25 @@ docker compose up -d
 bash scripts/healthcheck.sh
 
 # 6. 访问 Home Assistant
-#    http://<宿主机IP>:8123  完成引导
-#    在「集成」里确认 MQTT 集成自动发现实体（哭声、系统健康、看门狗）
+#    http://<宿主机IP>:8123  完成首次引导（创建管理员账号）
+#
+#    HA 2026.x 起，MQTT 连接和 Frigate 摄像头实体不再走 YAML，需在 HA 里建集成：
+#
+#    a) MQTT 集成（接收哭声/健康/看门狗实体）：
+#       bash scripts/init_ha_mqtt.sh
+#       （需先在 HA 界面「左下角头像→长期访问令牌」创建令牌）
+#       或手动：设置→设备与服务→添加集成→MQTT，填 127.0.0.1:1883 + .env 的 HA_MQTT 凭据
+#
+#    b) Frigate 集成（摄像头视频流 + 检测传感器）：
+#       # Frigate 集成是第三方组件，先安装到 HA：
+#       bash scripts/install_ha_frigate_integration.sh
+#       docker compose restart homeassistant
+#       # 再建 config entry：
+#       bash scripts/init_ha_frigate.sh
+#       或手动：设置→设备与服务→添加集成→Frigate，填 http://127.0.0.1:5000
+#
+#    c) 手机装 Home Assistant Companion App 并登录
+#       （哭声/看门狗报警通过它推送，notify.mobile_app_* 依赖此）
 
 # 7. （可选）框选婴儿床 ROI
 #    编辑 config/frigate/config.yml 的 cameras.*.zones.crib，然后：
@@ -89,12 +114,13 @@ bash scripts/healthcheck.sh
 
 ## 报警容灾通道（见 DESIGN.md §5.4）
 
-| 通道 | 实现 | 失效降级 |
-|---|---|---|
-| T1 推送 | HA Companion App 高优先级通知 | 失败触发 T2/T3 |
-| T2 蜂鸣器 | 智能插座 + 蜂鸣器，HA 直接控制（不依赖云） | HA 宕机由 T3 兜底 |
-| T3 看门狗 | 宿主机 cron 脚本，探测心跳/端口，本地警报音 | 最后防线 |
+| 通道 | 实现 | 状态 | 失效降级 |
+|---|---|---|---|
+| T1 推送 | HA Companion App 高优先级通知 | ✅ 已接入 | 失败触发 T3 |
+| T2 蜂鸣器 | 智能插座 + 蜂鸣器，HA 直接控制（不依赖云） | ⏸ 未接入硬件 | HA 宕机由 T3 兜底 |
+| T3 看门狗 | 宿主机 cron 脚本，探测心跳/端口，本地警报音 | ✅ 已接入 | 最后防线 |
 
+> **当前报警仅 T1 + T2**：T2 蜂鸣器设计预留（见 DESIGN.md §5.4），待接入物理硬件后启用。
 > **残余风险**：宿主机单点宕机时所有通道静默。生产环境建议加 UPS + 外部冗余看门狗。
 
 ## 开发与评测

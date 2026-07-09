@@ -206,6 +206,12 @@ babymonitor/system/alarm/watchdog              alarm            RETAIN   宿主�
 
 每个 `status/*`、`alarm/*` topic 对应一个 discovery payload（`homeassistant/binary_sensor/{cam}/{entity}/config`），实现自动注册为 HA 实体。`alarm/suffocation` 注册为 `binary_sensor`，并配置 `device_class: problem`，以便触发 HA 警报自动化。
 
+> **HA 2026.x 实施注意事项**：
+> - MQTT broker 连接不再走 YAML（`broker`/`port`/`username` 等已移除），必须通过 HA UI 的 config entry 配置（`scripts/init_ha_mqtt.sh` 可半自动注入）。
+> - discovery payload 的 `value_template` 须用 `value_json.value` 解析 JSON payload，不能用裸 `value`（后者匹配整个消息字符串，对 JSON 永远失败 → 实体显示 unknown）。
+> - discovery 的 `name` 字段决定 entity_id 的 slug；中文 name 会被 slugify 成拼音导致 automations/dashboard 引用失效，故 name 用英文。
+> - 心跳/状态消息须 `retain=True`，否则 HA 重启后状态丢失显示 disconnected。
+
 ---
 
 ## 4. 端到端延迟预算与 SLA
@@ -368,13 +374,19 @@ RTSP 音频流 ──FFmpeg 持久拉流──► PCM (16kHz/mono/S16LE) ──�
 
 ### 5.3 状态联动与前端展示（Home Assistant）
 
-#### 5.3.1 设备接入（MQTT Discovery）
+#### 5.3.1 设备接入（MQTT Discovery + Frigate 集成）
 
-开启 HA `mqtt` 集成的 Discovery。Frigate + 音频微服务 +（V2）防窒息微服务发布的状态自动注册为传感器/二进制传感器实体：
-- `binary_sensor.{cam}_baby_in_bed`
+HA 接入分两条路径：
+
+1. **音频/防窒息微服务** → MQTT Discovery：微服务在 `_on_connect` 时发布 discovery payload 到 `homeassistant/binary_sensor/{node}/{entity}/config`，HA 自动注册为实体（crying、health 等）。
+2. **Frigate 摄像头** → Frigate HA 集成（第三方 custom_component）：camera 实体及检测/运动传感器由 Frigate 集成（非 MQTT discovery）注册。Frigate 集成不在 HA 核心，须用 `scripts/install_ha_frigate_integration.sh` 安装到 `/config/custom_components/frigate/`，再建 config entry（`scripts/init_ha_frigate.sh`）。
+
+注册的实体：
+- `binary_sensor.{cam}_crying`（音频微服务 discovery）
+- `binary_sensor.bm_{service}_health`（音频微服务 discovery，看门狗用）
+- `camera.{cam}`（Frigate 集成）
+- `binary_sensor.{cam}_suffocation_alarm`（V2，防窒息微服务 discovery）
 - `sensor.{cam}_pose`（V2）
-- `binary_sensor.{cam}_crying`
-- `binary_sensor.{cam}_suffocation_alarm`（V2）
 
 #### 5.3.2 自动化引擎（`automations.yaml`）
 
@@ -392,6 +404,8 @@ RTSP 音频流 ──FFmpeg 持久拉流──► PCM (16kHz/mono/S16LE) ──�
 > v1.0 完全缺失「检测到危险后如何叫醒家长」。对一个监护系统，**检测到却叫不醒 = 没检测**。本节是补强核心。
 
 #### 5.4.1 报警通道分层（至少两级，物理独立）
+
+> **实施状态（2026-07）**：T1 手机推送 + T3 看门狗已接入并验证。T2 蜂鸣器设计预留但当前未接入物理硬件——相关 `input_boolean`/automations 已从配置移除，待采购智能插座 + 蜂鸣器后按本节设计补回。报警当前实际走 T1 + T3 两通道。
 
 | 通道 | 实现 | 依赖 | 失效时降级 |
 |---|---|---|---|
