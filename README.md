@@ -128,6 +128,7 @@ bash scripts/healthcheck.sh
 - AI 模型评测方法见 [`docs/DESIGN.md` §10](docs/DESIGN.md)
 - MVP 验收清单见 [`docs/DESIGN.md` §10.2](docs/DESIGN.md)
 - 项目开发里程碑见 [`docs/DESIGN.md` §11](docs/DESIGN.md)
+- **基础设施约束（改 Docker/HA/Frigate 配置前必读）**：[`docs/INFRASTRUCTURE_CONSTRAINTS.md`](docs/INFRASTRUCTURE_CONSTRAINTS.md) —— 列出无法被单元测试覆盖的部署约束（host 网络、HA 2026.x schema、tzdata 等），违反会导致 recovery mode / 拉不到流 / 实体 unknown 等难排查故障
 
 ## 许可与免责
 
