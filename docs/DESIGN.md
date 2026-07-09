@@ -337,11 +337,16 @@ RTSP 音频流 ──FFmpeg 持久拉流──► PCM (16kHz/mono/S16LE) ──�
 >
 > **环境结论（WSL2 + Intel Iris 核显）**：实测宿主机与容器内 OpenVINO `available_devices=['CPU','GPU']`——iGPU **可用**（经 OpenCL/Level Zero 走 `/dev/dxg`，`device: GPU` 直接生效）。容器内 GPU 直通须：挂 `/dev/dxg` + `/usr/lib/wsl`、镜像用 ubuntu base 装 Intel graphics repo 的 NEO 运行时、设 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`（见 §9 部署注、Dockerfile）。`device: GPU` 不可用时仍自动回退 CPU，无副作用。
 
-- 模型：预训练 YAMNet（TF/Keras → TFLite → 由 `scripts/convert_yamnet_tflite_to_onnx.py` 转 ONNX）。
+- 模型：预训练 YAMNet（Qualcomm AI Lab 发布的 ONNX 版，`huggingface.co/qualcomm/YamNet`；输入是 log-mel 频谱而非原始波形）。
 - **输入约束（实现关键，最容易踩坑）**：
   - 采样率 **16 kHz**，单声道；
-  - 每个推理片段 **0.96 秒**；
+  - 每个推理片段 **0.98 秒**（Qualcomm `app.py` 的 `CHUNK_LENGTH=0.98`，产生 96 帧 mel）；
   - 默认每 **0.48 秒** 滑动一帧（50% overlap）。
+- **mel 预处理（`mel_frontend.py`，v1.3 校准）**：PCM → log-mel 频谱 `(1,1,96,64)`，严格对齐 Qualcomm 官方预处理（`torch_audioset.WaveformToInput`，遵循 Google VGGish 流程），等价 `Spectrogram(n_fft=512, power=1, center=True) + MelScale(htk)`。三大易错点：
+  - **FFT 补零到 512**（窗长 400，但 FFT 长度 512）——朴素实现直接用 400 会频率分辨率不足；
+  - **幅度谱 `|X|`（power=1）**——不是功率谱 `|X|²`；
+  - **center padding + HTK mel**（`2595·log10(1+f/700)`）——前后 reflect-pad `fft//2`，窗中心对齐帧起点；三角滤波器不做面积归一化。
+  - 校准前（朴素 STFT）真实哭声峰值置信度仅 **0.21**（阈值 0.80，检测失败）；校准后峰值 **0.88**（`41169.wav`，e2e 测试 `test_cry_is_detected` 锁定）。校准回归由 `tests/test_mel_frontend.py::TestCalibration` 守护。
 - 输出：521 类，重点提取 `Crying, sobbing`、`Screaming`、`Wail, moan` 等类别置信度，做归并与最大值聚合。
 - 后端选择（`config.model.backend`）：
   - `openvino`（默认）：原生 OpenVINO，`device` 不可用时回退 CPU（与 V2 `openvino_inference.py` 一致）；
@@ -708,6 +713,11 @@ volumes:
 11. **v1.2 — 推理后端抽象化 + 容器 GPU 打通（🟡）**
     - 背景：实测 WSL2 + Intel Iris 核显 iGPU 经 OpenCL/Level Zero（`/dev/dxg`）**可用**，宿主机与容器内 OpenVINO 均 `['CPU','GPU']`。容器 GPU 三个根因已修：基础镜像须 ubuntu（Debian 无 `intel-opencl-icd`）、用 Intel graphics repo、设 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`（NEO 要 dlopen libdxcore.so）。
     - 修订：音频服务从「直接 import onnxruntime」重构为**可切换后端抽象**（`src/backends/`，§5.2.3）：`openvino`（原生，与 V2 统一运行时）或 `onnxruntime`（EP 列表）。PCM 归一化提取为纯函数。默认 `device: GPU`，不可用时自动回退 CPU。
+
+12. **v1.3 — mel 预处理校准（🔴，检测有效性的关键修复）**
+    - 背景：采用的 Qualcomm AI Lab YamNet.onnx 输入是 log-mel 频谱（非波形），早期 `mel_frontend.py` 用朴素 STFT（`n_fft=win=400` + 功率谱 `|X|²` + tf mel 公式），与 Qualcomm 官方预处理（`torch_audioset.WaveformToInput`，遵循 VGGish 流程）不一致，导致真实哭声 `41169.wav` 峰值置信度仅 **0.21**（阈值 0.80，检测失败）。
+    - 根因（三大差异）：(1) FFT 须补零到 **512**（窗 400）；(2) 须用**幅度谱** `|X|`（power=1）非功率谱；(3) 须 **center padding**（前后 reflect-pad `fft//2`）+ **HTK** mel 公式（`2595·log10(1+f/700)`，三角滤波器不归一化面积）。按高通官方 `app.py`/`torch_audioset` 源码逐一校准。
+    - 修订：重写 `mel_frontend.py` 对齐官方语义，校准后与独立 numpy 金标逐元素吻合（`max|diff|<1e-4`），峰值置信度升至 **0.88**。新增校准回归测试 `tests/test_mel_frontend.py::TestCalibration`，e2e 测试新增 `test_cry_is_detected` 锁定检测有效性（§5.2.3、§10）。
 
 ---
 

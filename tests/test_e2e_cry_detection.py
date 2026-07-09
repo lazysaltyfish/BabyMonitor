@@ -1,17 +1,16 @@
 """端到端哭声检测 e2e 测试（见 docs/DESIGN.md §5.2.3、§10 评测）。
 
 与单测的区别：本测试加载**真实的 OpenVINO 推理库 + 真实 YAMNet ONNX 权重 + 真实
-婴儿哭声音频**，验证整条管道 wav→mel→推理→概率 能端到端跑通。
+婴儿哭声音频**，验证整条管道 wav→mel→推理→概率 能端到端跑通，且**真正检测到哭声**。
 
 跳过条件（-m e2e 或依赖缺失时不跑，避免拖慢常规单测 / OOM）：
 - 真实模型文件不存在（models/yamnet/yamnet.onnx）—— 权重不入库，按需下载
 - openvino 未安装
 - 音频 fixture 不存在
 
-注意：本测试不断言「必须检测到哭声」。哭声置信度高度依赖 mel 预处理参数与模型
-训练时是否完全对齐（不同导出方的窗函数/归一化细节有差异），那是模型评测的
-范畴（见 DESIGN.md §10）。本测试只验证管道正确性：能读音频、mel 形状对、
-推理产出合法的 521 类概率分布。
+v1.3 起 mel 预处理已对齐 Qualcomm YAMNet 官方语义（Spectrogram n_fft=512,
+power=1, center=True + MelScale htk），真实哭声音频峰值置信度 ~0.88（阈值 0.80）。
+故 test_cry_is_detected 断言 max(conf) > 0.5（远高于静音噪声地板 ~0.05）。
 """
 from __future__ import annotations
 
@@ -28,8 +27,9 @@ MODEL_LABELS = PROJECT_ROOT / "models" / "yamnet" / "yamnet_labels.txt"
 CRY_WAV = PROJECT_ROOT / "tests" / "fixtures" / "baby_cry_41169.wav"
 
 # 真实音频约束（见 §5.2.3）
+# Qualcomm YamNet chunk = 0.98s（app.py CHUNK_LENGTH=0.98）
 SAMPLE_RATE = 16000
-CHUNK_SAMPLES = 15360  # 0.96s
+CHUNK_SAMPLES = 15680  # 0.98s
 HOP_SAMPLES = 7680     # 0.48s（50% overlap）
 
 pytestmark = pytest.mark.e2e
@@ -124,3 +124,21 @@ class TestE2ECryDetection:
         assert len(confs) >= 5, f"帧数过少：{len(confs)}"
         # 所有置信度合法
         assert all(0.0 <= c <= 1.0 for c in confs)
+
+    def test_cry_is_detected(self, yamnet_model):
+        """真实婴儿哭声音频应被检出：峰值置信度显著高于静音噪声地板。
+
+        v1.3 mel 校准后，41169.wav 峰值 ≈ 0.88。此处断言 > 0.5（保守，远高于
+        静音地板 ~0.05），既验证检测有效又对导出/采样差异留余量。
+        """
+        pcm = _load_wav_pcm(CRY_WAV)
+        confs = [
+            yamnet_model.infer_cry_confidence(
+                pcm[start : start + CHUNK_SAMPLES].astype(np.int16).tobytes()
+            )
+            for start in range(0, len(pcm) - CHUNK_SAMPLES + 1, HOP_SAMPLES)
+        ]
+        peak = max(confs)
+        assert peak > 0.5, (
+            f"未检出哭声：峰值置信度 {peak:.4f} ≤ 0.5（mel 预处理可能又跑偏了）"
+        )
