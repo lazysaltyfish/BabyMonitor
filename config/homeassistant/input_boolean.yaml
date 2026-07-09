@@ -1,9 +1,2 @@
-# 输入布尔：报警通道 T2 蜂鸣器控制（见 automations.yaml）
-# 蜂鸣器实体由自动化通过智能插座集成接入，这里仅作逻辑中转
-buzzer_pulse:
-  name: 蜂鸣器脉冲
-  icon: mdi:alarm-bell
-
-buzzer_continuous:
-  name: 蜂鸣器持续鸣响
-  icon: mdi:alarm-light
+# 输入布尔（当前无本地蜂鸣器，报警走手机推送 T1）。
+# 原 buzzer_pulse / buzzer_continuous 已移除，待接入本地报警设备时再加回。

@@ -1,30 +1,12 @@
 # =============================================================================
 # Home Assistant 自动化 —— 见 docs/DESIGN.md §5.3.2 + §5.4 报警容灾
-# 所有 alarm 触发 T1 推送 + T2 蜂鸣器；服务故障触发 T3 看门狗告警
+# 报警通道：T1 手机推送（暂无本地蜂鸣器，T2 蜂鸣器相关已移除）
 # =============================================================================
 
 # ────────────────────────────────────────────────────────────────────────────
-# 启动提醒：含安全免责声明（见 §0）
+# T1: 哭声提醒（啼哭检测 ON）
 # ────────────────────────────────────────────────────────────────────────────
-- alias: "[BM] 启动提醒 + 安全免责声明"
-  id: bm_startup_disclaimer
-  trigger:
-    - platform: homeassistant
-      event: start
-  action:
-    - service: persistent_notification.create
-      data:
-        title: "⚠️ BabyMonitor 安全免责声明"
-        message: >
-          本系统不是医疗器械，不是 SIDS 预防设备，也不能替代医用级生理监护仪。
-          本系统为辅助提醒工具，存在不可避免的漏报风险，不得作为婴幼儿唯一监护手段。
-          监护人应遵守儿科权威机构（AAP 等）的婴儿安全睡眠指南：仰卧睡眠、硬质床垫、无松软寝具。
-        notification_id: bm_disclaimer
-
-# ────────────────────────────────────────────────────────────────────────────
-# T1 + T2: 哭声提醒（啼哭检测 ON）
-# ────────────────────────────────────────────────────────────────────────────
-- alias: "[BM] 哭声提醒（T1推送 + T2蜂鸣器短响）"
+- alias: "[BM] 哭声提醒"
   id: bm_crying_alert
   trigger:
     - platform: state
@@ -41,52 +23,6 @@
           priority: high
           ttl: 0
           importance: high
-    # T2: 本地蜂鸣器短响（不强鸣，避免惊扰；通过智能插座脉冲）
-    - service: input_boolean.turn_on
-      target:
-        entity_id: input_boolean.buzzer_pulse
-    - delay: "00:00:02"
-    - service: input_boolean.turn_off
-      target:
-        entity_id: input_boolean.buzzer_pulse
-
-# ────────────────────────────────────────────────────────────────────────────
-# T1 + T2: 防窒息 CRITICAL 报警（V2，suffocation_alarm ON）
-# ────────────────────────────────────────────────────────────────────────────
-- alias: "[BM] 防窒息 CRITICAL 报警（持续鸣响）"
-  id: bm_suffocation_critical
-  trigger:
-    - platform: state
-      entity_id: binary_sensor.nursery_cam_01_suffocation_alarm
-      to: "on"
-  action:
-    - service: notify.mobile_app_parents_phone
-      data:
-        title: "🚨 防窒息警报"
-        message: "检测到危险睡姿（俯卧/遮挡）已持续超阈值！请立即查看。"
-        data:
-          priority: high
-          ttl: 0
-          importance: high
-    # T2: 蜂鸣器持续鸣响，直到人工复位
-    - service: input_boolean.turn_on
-      target:
-        entity_id: input_boolean.buzzer_continuous
-
-# 防窒息报警复位（状态恢复 OR 人工按下停止按钮）
-- alias: "[BM] 防窒息报警复位"
-  id: bm_suffocation_clear
-  trigger:
-    - platform: state
-      entity_id: binary_sensor.nursery_cam_01_suffocation_alarm
-      to: "off"
-    - platform: state
-      entity_id: input_button.bm_silence
-      to: "on"
-  action:
-    - service: input_boolean.turn_off
-      target:
-        entity_id: input_boolean.buzzer_continuous
 
 # ────────────────────────────────────────────────────────────────────────────
 # T3: 看门狗 —— 服务心跳超时即告警（fail-loud，宁吵醒不静默，§5.4.3）
@@ -115,26 +51,3 @@
         data:
           priority: high
           ttl: 0
-    # T2: 蜂鸣器短促告警，提示系统异常
-    - service: input_boolean.turn_on
-      target:
-        entity_id: input_boolean.buzzer_pulse
-    - delay: "00:00:03"
-    - service: input_boolean.turn_off
-      target:
-        entity_id: input_boolean.buzzer_pulse
-
-# ────────────────────────────────────────────────────────────────────────────
-# 辅助：每 5 分钟提醒安全免责（避免用户忽略；可在 HA UI 关闭）
-# ────────────────────────────────────────────────────────────────────────────
-- alias: "[BM] 定期安全免责提醒"
-  id: bm_periodic_disclaimer
-  trigger:
-    - platform: time_pattern
-      hours: "/6"
-  action:
-    - service: persistent_notification.create
-      data:
-        title: "⏰ 提醒：BabyMonitor 是辅助工具"
-        message: "本系统不能替代医用监护仪。请定期人工确认婴儿状态。"
-        notification_id: bm_periodic_disclaimer

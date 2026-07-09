@@ -61,8 +61,10 @@ smoothing:
   min_consecutive_frames: 6 # 进入状态需连续帧数（防抖）
 
 # ---- MQTT ----
+# host 由环境变量 MQTT_HOST 控制：host 网络模式用 127.0.0.1（无 Docker DNS），
+# bridge 模式可用 mosquitto（服务名）。默认 127.0.0.1 适配本项目 host 部署。
 mqtt:
-  host: mosquitto
+  host: ${MQTT_HOST}
   port: 1883
   user: ${MQTT_USER}
   password: ${MQTT_PASSWORD}

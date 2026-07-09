@@ -7,7 +7,12 @@
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV TZ=Asia/Shanghai
+ENV TZ=Asia/Tokyo
+
+# 装 tzdata，否则 TZ 环境变量无 zoneinfo 可解析、容器退回 UTC
+# （DEBIAN_FRONTEND=noninteractive 避免 tzdata 配置交互卡住构建）
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 # ---- Intel GPU 运行时（OpenVINO GPU 插件依赖）----
 # 必须用 Intel 官方 graphics repo，Ubuntu 默认源的版本太旧、与 Windows 侧驱动 ABI 不匹配。

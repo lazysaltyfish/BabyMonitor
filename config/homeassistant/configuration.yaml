@@ -16,24 +16,25 @@ frontend: {}
 lovelace:
   mode: yaml
   dashboards:
-    babymonitor:
+    # url path 必须含连字符（HA lovelace schema 校验），否则 frontend 加载失败 → recovery mode
+    babymonitor-dashboard:
       mode: yaml
       title: 宝宝监控
       icon: mdi:baby-face
       show_in_sidebar: true
       filename: dashboards/babymonitor.yaml
 
-# MQTT —— 连接本地 Mosquitto，开启 Discovery + 系统看门狗实体
-# 看门狗：healthcheck.sh 发布到 babymonitor/system/alarm/watchdog（RETAIN）
+# MQTT —— HA 2026.x 起移除了 YAML 里的连接参数（broker/port/username/password/
+# discovery 等），broker 连接必须走 UI 的 config entry（设置→设备与服务→MQTT），
+# 见 scripts/init_ha_mqtt.sh 可半自动注入，或在浏览器手动添加。discovery 在
+# config entry 里勾选，前缀默认 homeassistant。
+# YAML 的 mqtt: 块现在只承载「手动定义的平台实体」：这里保留看门狗实体。
+# 看门狗：healthcheck.sh 发布到 babymonitor/system/alarm/watchdog（RETAIN），
+# 它只发状态 payload、不发 discovery，故必须在此手动声明，否则 automations 的
+# 看门狗告警（automations.yaml bm_watchdog_timeout）失效。
 mqtt:
-  broker: mosquitto
-  port: 1883
-  username: !secret ha_mqtt_user
-  password: !secret ha_mqtt_pass
-  discovery: true
-  discovery_prefix: homeassistant
   binary_sensor:
-    - name: "系统看门狗"
+    - name: "BM system watchdog"
       unique_id: bm_system_watchdog
       state_topic: "babymonitor/system/alarm/watchdog"
       value_template: "{{ 'ON' if value_json.value == 'degraded' else 'OFF' }}"
@@ -45,13 +46,51 @@ automation: !include automations.yaml
 # 通知/输入等
 input_boolean: !include input_boolean.yaml
 input_button: !include input_button.yaml
-sensor: !include sensors.yaml
 
-# HTTP（仅内网；远程访问走 VPN，禁止公网暴露，见 §5.5）
-http:
-  use_x_forwarded_for: false
-  ip_ban_enabled: true
-  login_attempts_threshold: 5
+# template 传感器（HA 2022+ 弃用 sensor.platform=template，改用顶层 template: key）
+# 业务实体（crying/health 等）由微服务经 MQTT Discovery 自动注册，无需在此声明。
+# entity_id 由 name 的 slug 生成，故 name 用英文（否则中文会被 slugify 成拼音，
+# 导致 automations/dashboards 里引用的 bm_last_alarm / bm_system_status 找不到）。
+# 实体的中文显示名通过 HA 界面重命名 friendly_name 即可。
+template:
+  - sensor:
+      - name: "BM last alarm"
+        unique_id: bm_last_alarm
+        # V2 防窒息实体尚未实现（不存在），须用 has_entity + 默认值，否则
+        # as_timestamp(None.last_changed) 抛 TemplateError 刷错误日志。
+        state: >-
+          {% if has_entity('binary_sensor.nursery_cam_01_suffocation_alarm')
+             and states.binary_sensor.nursery_cam_01_suffocation_alarm.last_changed -%}
+            {{ as_timestamp(states.binary_sensor.nursery_cam_01_suffocation_alarm.last_changed)
+               | timestamp_custom('%Y-%m-%d %H:%M:%S') }}
+          {%- else -%}
+            未触发
+          {%- endif %}
+        icon: mdi:clock-alert
+      - name: "BM system status"
+        unique_id: bm_system_status
+        # 用变量 self 避免自引用（旧写法 is_state('sensor.bm_system_status',...) 是循环引用）
+        state: >
+          {%- if is_state('binary_sensor.bm_system_watchdog', 'on') -%}
+            异常
+          {%- elif is_state('binary_sensor.bm_audio_cry_detect_health', 'off') -%}
+            音频服务离线
+          {%- elif is_state('binary_sensor.bm_anti_suffocation_health', 'off') -%}
+            防窒息服务离线
+          {%- else -%}
+            正常
+          {%- endif %}
+        icon: >-
+          {%- if is_state('binary_sensor.bm_system_watchdog', 'on') -%} mdi:alert-circle
+          {%- elif is_state('binary_sensor.bm_audio_cry_detect_health', 'off') -%} mdi:alert-circle
+          {%- else -%} mdi:check-circle
+          {%- endif %}
+
+# HTTP：纯内网访问（远程走 VPN，禁止公网暴露，见 §5.5），采用 HA 默认配置。
+# 注意：HA 2026.x 起，use_x_forwarded_for / ip_ban_enabled / login_attempts_threshold
+# 同属 proxy 分组，只要出现其中任一项就必须连同 trusted_proxies 一起给出，否则
+# http 集成判定配置非法 → 连带拖垮 websocket_api / network / frontend → recovery mode。
+# 本部署无反向代理，故整个 http 块省略，使用默认值（监听 :8123）。
 
 # 日志
 logger:

@@ -1,25 +1,37 @@
 # =============================================================================
 # Frigate 配置 —— 见 docs/DESIGN.md §5.1
 # 职责边界：仅做拉流/硬解/Motion(ROI)/录像/go2rtc。**不负责防窒息推理**。
-# 环境变量来自 .env（${CAM01_RTSP_URL} 等）
+# 环境变量来自 .env（经 compose 映射成 FRIGATE_ 前缀注入容器）。
+# Frigate 变量替换用 Python str.format()，语法是 '{FRIGATE_VAR}'（单引号防 YAML flow-map），
+# 不是 shell 的 ${VAR}。
+# 兼容新版 Frigate（0.14+）schema。
 # =============================================================================
 
 # MQTT —— Frigate 把检测/事件状态发到 HA（MQTT Discovery 自动注册实体）
+# Frigate 用 host 网络模式，无法用 Docker 服务名「mosquitto」解析，
+# 改用 127.0.0.1（mosquitto 的 1883 端口映射到宿主机）。
 mqtt:
-  host: mosquitto
+  host: 127.0.0.1
   port: 1883
-  user: ${FRIGATE_MQTT_USER}
-  password: ${FRIGATE_MQTT_PASS}
+  user: '{FRIGATE_MQTT_USER}'
+  password: '{FRIGATE_MQTT_PASS}'
   # 仅在该摄像头下发布，避免污染其他 topic
   topic_prefix: frigate
   client_id: frigate
+  # Frigate 0.14+ 移除了顶层 home_assistant: true（旧版 HA 集成专用）。
+  # camera 实体现由「HA Frigate 集成」（config entry）自动发现并注册，
+  # 不再走 MQTT discovery。HA 侧：设置→添加集成→Frigate。
 
-# 硬件解码：Intel QuickSync Video（经 VAAPI）。
-# MVP 无 iGPU 时改为 preset-default（软解），并在 docs §5.1.1 标注降级告警。
-hwaccel: preset-intel-qsv-h264
+# 硬件解码：有 Intel iGPU（/dev/dri）时取消注释下面 ffmpeg.hwaccel_args；
+# 无 iGPU（如 WSL2 无 GPU 直通、纯 CPU）保持注释走软解。
+# ffmpeg:
+#   hwaccel_args: preset-intel-qsv-h264
 
-# MVP 不启用 AI detector（防窒息走 V2 独立微服务）
-detectors: {}
+# MVP 不启用 AI detector（防窒息走 V2 独立微服务）。
+# ⚠️ 不能写 detectors: {} —— 显式空字典会覆盖 Frigate 的默认 detector
+# （DEFAULT_DETECTORS={"cpu":{"type":"cpu"}}），导致 post_validation 里
+# labelmap_objects 未初始化（UnboundLocalError）。留空（不写此键）即可用默认 CPU
+# detector；摄像头 role 只配 record、不配 detect，故不会真正跑检测，仅让校验通过。
 
 # 全局 Motion 优化：仅生成掩码与阈值，节省 CPU
 motion:
@@ -27,66 +39,69 @@ motion:
   contour_area: 30       # 过滤小扰动（窗帘、光影）
 
 # 录像/事件保留 —— 见 docs §7 数据留存
+# 注意：新版 Frigate（0.14+）schema：
+#   - record.retain.days  → record.continuous.days（连续录像保留）
+#   - record.events       → record.alerts（事件录像，新版称 alert）
 record:
   enabled: true
-  retain:
+  continuous:
     days: 2              # 连续录像保留 2 天
-  events:
+  alerts:                # 事件录像（新版 alerts，旧版叫 events）
     pre_capture: 5
     post_capture: 5
-    objects:
-      - person           # 仅记录人员事件（Frigate 内置）
     retain:
-      default: 3         # 事件录像保留 3 天
+      days: 3            # 事件录像保留 3 天
+
+# ============================================================================
+# go2rtc：局域网 WebRTC 低延迟预览（<500ms，§5.1.3）
+# ⚠️ 新版 Frigate：go2rtc 必须是【顶层】key，不能放在 cameras 下。
+# ============================================================================
+go2rtc:
+  streams:
+    nursery_cam_01: '{FRIGATE_CAM01_RTSP_URL}'
+  webrtc:
+    candidates:
+      - '{FRIGATE_WEBRTC_HOST}:8555'
 
 # ============================================================================
 # 摄像头定义
 # ============================================================================
 # ⚠️ Frigate 重要约束（见 docs §5.1.4）：
 #   1. 摄像头名（cameras: 下的 key）必须是字面值，不能用 ${VAR}——Frigate 不替换 YAML 键名。
-#   2. ${VAR} 仅替换「值字段」（如 RTSP 路径、MQTT 凭据），且变量须加 FRIGATE_ 前缀
+#   2. 变量替换仅作用于「值字段」（如 RTSP 路径、MQTT 凭据），用 '{FRIGATE_VAR}'
+#      语法，变量名须 FRIGATE_ 前缀（见 compose 的 environment 注入）。
 #      并通过 docker-compose 的 environment 注入。
 #   3. 改摄像头名后须同步更新：go2rtc.streams 的 key、HA 自动化里的实体名。
 cameras:
   nursery_cam_01:
     ffmpeg:
       inputs:
-        - path: ${FRIGATE_CAM01_RTSP_URL}
+        - path: '{FRIGATE_CAM01_RTSP_URL}'
           input_args: preset-rtsp-generic
           roles:
             - record
             # detect 角色关闭以省 CPU：MVP 不在 Frigate 内做 AI 检测，
             # Motion 用 record 流的降采样即可。如需 Frigate 自带 motion 调试，
             # 加 - detect 角色并降帧。
-      hwaccel_args: preset-intel-qsv-h264
+      # 硬解：有 iGPU 时取消注释（须 /dev/dri 可用）；WSL2 软解保持注释
+      # hwaccel_args: preset-intel-qsv-h264
       output_args:
-        record: preset-record-generic-audio-copy
+        # 录像只存视频轨（preset-record-generic = -c copy -an 丢音频）。
+        # 不能用 audio-copy：摄像头音频是 pcm_alaw，mp4 容器不支持 → ffmpeg 写头
+        # 失败崩溃循环（缩略图 "no frames"）。音频检测由独立 audio-cry-detect 微服务
+        # 负责，Frigate 录像无需音频。如需带音频回放改 audio-aac（音频转 AAC）。
+        record: preset-record-generic
     # Motion 掩码：屏蔽天花板/窗外等常动区域，只关注婴儿床（§5.1.2）
+    # 坐标须匹配实际分辨率（本摄像头 1280x720）。
     motion:
       mask:
-        - 0,0,1920,0,1920,200,0,200       # 顶部 200px（天花板）
-    # 婴儿床 ROI（zones）：非此区域扰动过滤
-    # ⚠️ 务必按实际摄像头画面调整坐标（Frigate Web UI → 像素坐标）
-    zones:
-      crib:
-        coordinates: 500,300,1400,300,1400,800,500,800
-        filters:
-          person:
-            threshold: 0.7
-    # go2rtc：局域网 WebRTC 低延迟预览（<500ms，§5.1.3）
-    go2rtc:
-      streams:
-        nursery_cam_01: ${FRIGATE_CAM01_RTSP_URL}
-      webrtc:
-        candidates:
-          - ${FRIGATE_WEBRTC_HOST:-192.168.1.10}:8555
-
-# go2rtc 全局 WebRTC 端口（与 compose 端口映射一致）
-go2rtc:
-  log:
-    level: info
-  webrtc:
-    listen: ":8555"
+        - 0,0,1280,0,1280,150,0,150       # 顶部 150px（天花板）
+    # 婴儿床 ROI（zones）：MVP 不启用 —— zones 需配 detect 角色 + detector，
+    # 否则触发 Frigate post_validation 的 labelmap_objects 校验 bug。
+    # 后续若启用 Frigate 自带检测，再加 detect 角色与 zones：
+    #   zones:
+    #     crib:
+    #       coordinates: <按 1280x720 画面标定>
 
 # 日志
 logger:

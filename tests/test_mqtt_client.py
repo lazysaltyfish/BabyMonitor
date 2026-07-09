@@ -57,10 +57,11 @@ class TestLWTRegistration:
         assert payload["value"] == "offline"
         assert payload["metadata"]["lwt"] is True
 
-    def test_lwt_retain_false(self, mock_mqtt):
+    def test_lwt_retain_true(self, mock_mqtt):
+        """LWT retain=True：HA 重启后能读到最后的 offline 状态，而非空白 disconnected。"""
         make_client(mock_mqtt)
         _, kwargs = mock_mqtt.will_set.call_args
-        assert kwargs.get("retain", False) is False
+        assert kwargs.get("retain") is True
 
 
 class TestDiscovery:
@@ -247,12 +248,12 @@ class TestPublishState:
         assert topic == C.topic_health("nursery_cam_01", "audio-cry-detect")
         payload = payload_from_call(call)
         assert payload["value"] == "degraded"
-        # 注意：publish_state 用 C.make_payload(..., metadata=metadata) 传整个 dict，
-        # make_payload 的 **metadata 收集成 {"metadata": {...}} —— 故实际双重嵌套。
-        # 其余调用方（LWT/心跳）直接展平传字段。此处断言匹配现状。
-        assert payload["metadata"]["metadata"]["reason"] == "reconnect=3"
-        assert payload["metadata"]["metadata"]["stream"] == "ffmpeg"
+        # metadata 直接展平放进 payload（不再双重嵌套 metadata:{metadata:{...}}）
+        assert payload["metadata"]["reason"] == "reconnect=3"
+        assert payload["metadata"]["stream"] == "ffmpeg"
         assert "timestamp" in payload
+        # retain=True（与心跳一致，HA 重启可恢复状态）
+        assert call.kwargs.get("retain") is True
 
     def test_publish_state_healthy_without_metadata(self, mock_mqtt):
         import mqtt_contract as C
@@ -261,4 +262,5 @@ class TestPublishState:
         call = client._client.publish.call_args
         assert call.args[0].endswith("/health/audio-cry-detect")
         assert call.kwargs["qos"] == C.QOS_AT_LEAST_ONCE
+        assert call.kwargs.get("retain") is True
 

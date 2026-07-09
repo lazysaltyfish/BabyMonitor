@@ -34,7 +34,10 @@ fi
 # 2) 关键容器运行中（依赖 docker）
 if command -v docker >/dev/null 2>&1; then
   for svc in mosquitto frigate homeassistant audio-cry-detect; do
-    state=$(docker inspect -f '{{.State.Status}}' "babymonitor-${svc}-1" 2>/dev/null || \
+    # 容器名：docker-compose.yml 里显式指定 container_name=babymonitor-${svc}（无后缀）。
+    # 兼容回退：旧版自动生成的 babymonitor-${svc}-1 / babymonitor_${svc}_1。
+    state=$(docker inspect -f '{{.State.Status}}' "babymonitor-${svc}" 2>/dev/null || \
+            docker inspect -f '{{.State.Status}}' "babymonitor-${svc}-1" 2>/dev/null || \
             docker inspect -f '{{.State.Status}}' "babymonitor_${svc}_1" 2>/dev/null || \
             echo "missing")
     if [[ "$state" == "running" ]]; then ok "容器 $svc 运行中"

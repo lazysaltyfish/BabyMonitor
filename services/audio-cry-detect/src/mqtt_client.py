@@ -53,14 +53,15 @@ class MQTTClient:
         )
         self._client.username_pw_set(user, password)
         self._client.reconnect_delay_set(min_delay=1, max_delay=30)
-        # LWT：异常断开时 broker 自动发布 offline
+        # LWT：异常断开时 broker 自动发布 offline。
+        # retain=True：HA 重启后能读到最后的 online/offline 状态，而非空白（disconnected）。
         self._client.will_set(
             health_topic,
             payload=json.dumps(
                 C.make_payload(camera_id, service, "offline", lwt=True)
             ),
             qos=C.QOS_AT_LEAST_ONCE,
-            retain=False,
+            retain=True,
         )
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
@@ -98,6 +99,7 @@ class MQTTClient:
                                        ts=_now_iso())
                     ),
                     qos=C.QOS_AT_LEAST_ONCE,
+                    retain=True,   # 让 HA 重启后能恢复最后状态，而非 disconnected
                 )
             except Exception:
                 log.exception("心跳发布失败")
@@ -107,10 +109,14 @@ class MQTTClient:
     def publish_discovery(self) -> None:
         """发布 HA MQTT Discovery：crying + 健康状态实体。
 
-        实体命名约定（HA 实体 ID 由 node_id + object_id 拼成）：
+        实体命名约定（HA 实体 ID 由 node_id + name slug 拼成）：
           - binary_sensor.{cam}_crying         啼哭状态
           - binary_sensor.bm_{service}_health  本服务健康（看门狗用）
         见 docs/DESIGN.md §3.3、§5.4.3。
+
+        注意：HA 的 entity_id = {node}_{slugify(name)}，name 含中文时 slugify 成拼音，
+        会导致 automations/dashboards 引用失效。故 name 用英文（slug 干净），
+        中文显示名由用户在 HA 界面改 friendly_name。
         """
         cam = self.camera_id
         device = {
@@ -120,36 +126,38 @@ class MQTTClient:
         }
 
         # 1) crying 二进制传感器
+        # payload 是 JSON {"value":"on"/"off",...}，须用 value_json.value 解析；
+        # 旧写法用裸 value（整个消息字符串）永远匹配不到 "off"，导致 HA 恒显 ON/unknown。
+        # 用 value_template 统一决定 ON/OFF，不再设 payload_on/off（二者与 template 互斥）。
         self._publish_one_discovery(
             "binary_sensor", cam, "crying",
             {
-                "name": f"{cam} 哭声",
+                "name": "crying",                       # 英文 → entity_id = {cam}_crying
                 "uniq_id": f"{cam}_crying",
                 "state_topic": C.topic_status(cam, "crying"),
-                "value_template": "{{ 'OFF' if value == 'off' else 'ON' }}",
-                "payload_on": "on",
-                "payload_off": "off",
+                "value_template": "{{ 'ON' if value_json.value == 'on' else 'OFF' }}",
                 "device_class": "sound",
                 "device": device,
             },
         )
 
-        # 2) 本服务健康（看门狗监听）：online=ON, offline/degraded=OFF
+        # 2) 本服务健康（看门狗监听）
+        # health topic 上有两类消息：心跳发 value=online（MQTT 活着），
+        # health_loop 发 value=healthy/degraded（流+推理状态）。
+        # online 和 healthy 都代表服务正常 → ON；只有 offline/disconnected → OFF。
         # HA 实体 ID = binary_sensor.bm_{service}_health
         health_node = "bm"
         self._publish_one_discovery(
             "binary_sensor", health_node, f"{self.service}_health",
             {
-                "name": f"{self.service} 健康",
+                "name": f"{self.service}_health",       # 英文 → entity_id = bm_{service}_health
                 "uniq_id": f"bm_{self.service}_health",
                 "state_topic": C.topic_health(cam, self.service),
-                "value_template": "{{ 'ON' if value_json.value == 'online' else 'OFF' }}",
-                "payload_on": "ON",
-                "payload_off": "OFF",
+                "value_template": "{{ 'OFF' if value_json.value in ('offline','disconnected') else 'ON' }}",
                 "device_class": "connectivity",
                 "device": {
                     "identifiers": ["babymonitor_system"],
-                    "name": "BabyMonitor 系统",
+                    "name": "BabyMonitor",
                 },
             },
         )
@@ -183,8 +191,18 @@ class MQTTClient:
             )
 
     def publish_state(self, state: str, **metadata) -> None:
-        """通用状态发布（如 audio degraded/healthy）。"""
+        """通用状态发布（如 audio degraded/healthy）。写到 health topic（与心跳同 topic）。
+
+        metadata 会原样放进 payload（如 stream_state/inference_stale），
+        不会再被 make_payload 包一层 metadata（修复旧的 metadata:{metadata:{...}} 双重嵌套）。
+        """
         topic = C.topic_health(self.camera_id, self.service)
-        payload = C.make_payload(self.camera_id, self.service, state, metadata=metadata)
+        payload = C.make_payload(self.camera_id, self.service, state)
+        if metadata:
+            payload["metadata"] = metadata
         payload["timestamp"] = _now_iso()
-        self._client.publish(topic, payload=json.dumps(payload), qos=C.QOS_AT_LEAST_ONCE)
+        # retain=True：与心跳保持一致，HA 重启后能恢复最后状态
+        self._client.publish(
+            topic, payload=json.dumps(payload),
+            qos=C.QOS_AT_LEAST_ONCE, retain=True,
+        )

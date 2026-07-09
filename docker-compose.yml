@@ -11,7 +11,7 @@ services:
   # ----------------------------------------------------------------------------
   mosquitto:
     image: eclipse-mosquitto:2
-    container_name: babymonitor-mosquitto-1
+    container_name: babymonitor-mosquitto
     restart: unless-stopped
     ports:
       - "1883:1883"
@@ -21,7 +21,12 @@ services:
       - mosquitto_data:/mosquitto/data
       - mosquitto_log:/mosquitto/log
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
+      # 与宿主机时区一致（宿主 Asia/Tokyo）；TZ 环境变量会覆盖 /etc/localtime 挂载，
+      # 故二者须保持一致，否则日志时间戳会与宿主相差数小时。
+      - TZ=${TZ:-Asia/Tokyo}
+      # healthcheck 复用主账号凭据（mosquitto 不在 env_file 列表，须显式注入）
+      - MQTT_USER=${MQTT_USER}
+      - MQTT_PASSWORD=${MQTT_PASSWORD}
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 mosquitto_sub -h 127.0.0.1 -p 1883 -u $${MQTT_USER} -P $${MQTT_PASSWORD} -t '$$SYS/#' -C 1 || exit 1"]
       interval: 30s
@@ -34,13 +39,19 @@ services:
   # ----------------------------------------------------------------------------
   frigate:
     image: ghcr.io/blakeblackshear/frigate:stable
-    container_name: babymonitor-frigate-1
+    container_name: babymonitor-frigate
     restart: unless-stopped
-    # Intel iGPU 硬解（QuickSync via VAAPI）；MVP 软解可注释 devices/group_add
-    devices:
-      - /dev/dri:/dev/dri
-    group_add:
-      - "${RENDER_GID:-104}"
+    # host 网络：WSL2 下默认 bridge 网络无法 NAT 到局域网摄像头（192.168.1.x），
+    # 实测容器内访问 192.168.1.197:554 不可达（❌），host 模式直接共享宿主机
+    # 网络栈，局域网设备可达（✅），且 WebRTC（go2rtc）的候选地址在 host 模式下
+    # 才正常工作。其余服务（mosquitto/HA/audio）无此需求，保持默认 bridge。
+    network_mode: host
+    # Intel iGPU 硬解（QuickSync via VAAPI）；无 /dev/dri 时（如 WSL2 无 iGPU 直通）
+    # 注释掉下面 devices/group_add，并在 config.yml 把 hwaccel 改成软解。
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "${RENDER_GID:-104}"
     # 共享内存给解码缓冲
     shm_size: "256mb"
     volumes:
@@ -48,16 +59,13 @@ services:
       - frigate_media:/media/frigate
       - /etc/localtime:/etc/localtime:ro
     env_file: .env
-    # Frigate 仅识别 FRIGATE_ 前缀变量用于 ${VAR} 替换（见 config.yml 注释）。
+    # Frigate 用 Python str.format() 替换 config 里的 {FRIGATE_VAR}（见 config.yml 注释）。
     # 这里把 .env 的变量映射成 FRIGATE_ 前缀注入容器。
     environment:
       - FRIGATE_CAM01_RTSP_URL=${CAM01_RTSP_URL}
       - FRIGATE_WEBRTC_HOST=${CAM01_HOST}
-    ports:
-      - "5000:5000"   # Frigate Web UI
-      - "8554:8554"   # go2rtc RTSP
-      - "8555:8555/tcp" # go2rtc WebRTC (HTTP/WS)
-      - "8555:8555/udp" # go2rtc WebRTC (ICE)
+    # host 模式下不需要 ports 映射 —— 容器直接用宿主机端口
+    # Frigate Web UI 5000 / go2rtc RTSP 8554 / WebRTC 8555
     depends_on:
       - mosquitto
 
@@ -67,13 +75,13 @@ services:
   # ----------------------------------------------------------------------------
   homeassistant:
     image: ghcr.io/home-assistant/home-assistant:stable
-    container_name: babymonitor-homeassistant-1
+    container_name: babymonitor-homeassistant
     restart: unless-stopped
     volumes:
       - ./config/homeassistant:/config
       - /etc/localtime:/etc/localtime:ro
     environment:
-      - TZ=${TZ:-Asia/Shanghai}
+      - TZ=${TZ:-Asia/Tokyo}
     # host 网络：HA 需发现局域网设备；Supervised 风格部署常用
     network_mode: host
     privileged: true
@@ -90,9 +98,15 @@ services:
       # 构建上下文为仓库根，以便 Dockerfile 内 COPY services/shared
       context: .
       dockerfile: services/audio-cry-detect/Dockerfile
-    container_name: babymonitor-audio-cry-detect-1
+    container_name: babymonitor-audio-cry-detect
     restart: unless-stopped
     env_file: .env
+    # host 网络：WSL2 下默认 bridge 网络无法 NAT 到局域网摄像头（与 Frigate 同因，
+    # 见 frigate 段注释）。audio 需直连 192.168.1.x 的 RTSP 拉音频流，故同样用 host。
+    # 本服务不监听任何端口（纯出站：拉 RTSP + 连 MQTT），host 模式无端口冲突。
+    # 连 MQTT 须用 127.0.0.1（host 模式无 Docker DNS 解析服务名 mosquitto），
+    # 由 .env 的 MQTT_HOST 控制。
+    network_mode: host
     volumes:
       - ./models/yamnet:/models/yamnet:ro
       - ./services/audio-cry-detect/config.example.yaml:/app/config.yaml:ro
@@ -114,7 +128,7 @@ services:
   #   build:
   #     context: .
   #     dockerfile: services/anti-suffocation/Dockerfile
-  #   container_name: babymonitor-anti-suffocation-1
+  #   container_name: babymonitor-anti-suffocation
   #   restart: unless-stopped
   #   env_file: .env
   #   volumes:
