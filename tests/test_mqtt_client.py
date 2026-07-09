@@ -84,6 +84,37 @@ class TestDiscovery:
                 found = True
         assert found, "未发布 crying discovery"
 
+    def test_crying_discovery_uses_value_json_template(self, mock_mqtt):
+        """crying payload 是 JSON，value_template 必须用 value_json.value 解析；
+        裸 value 会匹配整个消息字符串导致 HA 恒显 unknown。"""
+        client = make_client(mock_mqtt)
+        client._on_connect(mock_mqtt, None, None, 0, None)
+        for c in mock_mqtt.publish.call_args_list:
+            if "/crying/config" in c.args[0]:
+                cfg = payload_from_call(c)
+                assert "value_json.value" in cfg["value_template"]
+                # 不应再设 payload_on/off（与 value_template 互斥，留着反而混淆）
+                assert "payload_on" not in cfg
+                assert "payload_off" not in cfg
+                return
+        assert False, "未找到 crying discovery"
+
+    def test_health_discovery_template_offline_disconnected_off(self, mock_mqtt):
+        """health template: online/healthy → ON, offline/disconnected → OFF。
+        旧写法只认 online 导致 health_loop 发的 healthy 被判 OFF（恒显 disconnected）。"""
+        client = make_client(mock_mqtt)
+        client._on_connect(mock_mqtt, None, None, 0, None)
+        for c in mock_mqtt.publish.call_args_list:
+            if "health/config" in c.args[0]:
+                cfg = payload_from_call(c)
+                tmpl = cfg["value_template"]
+                assert "offline" in tmpl and "disconnected" in tmpl
+                # 不应再设 payload_on/off
+                assert "payload_on" not in cfg
+                assert "payload_off" not in cfg
+                return
+        assert False, "未找到 health discovery"
+
     def test_on_connect_publishes_both_crying_and_health(self, mock_mqtt):
         """连接成功时应同时发布 crying + 服务健康两个 discovery（看门狗依赖后者）。"""
         client = make_client(mock_mqtt)
@@ -174,6 +205,14 @@ class TestHeartbeat:
         assert topic == C.topic_health("cam1", "audio-cry-detect")
         assert client._client.publish.call_count == 1
         assert waits == [999]
+
+    def test_heartbeat_retained(self, mock_mqtt, monkeypatch):
+        """心跳 retain=True：HA 重启后能恢复最后状态，而非 disconnected。"""
+        client = make_client(mock_mqtt, camera_id="cam1")
+        monkeypatch.setattr(client._stop, "wait", lambda t: client._stop.set() or True)
+        client._client.publish.reset_mock()
+        client._heartbeat_loop()
+        assert client._client.publish.call_args.kwargs.get("retain") is True
 
     def test_heartbeat_swallows_publish_exception(self, mock_mqtt, monkeypatch):
         """心跳 publish 抛异常时被 except 吞掉，不传播（守护线程不能崩）。"""
