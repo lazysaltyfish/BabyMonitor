@@ -4,10 +4,12 @@ YAMNet 推理（见 docs/DESIGN.md §5.2.3）。
 输入约束（关键）：
 - 16 kHz 单声道 S16LE PCM；
 - 每个推理片段 0.96 秒（= 15360 samples）；
-- YAMNet 内部对 PCM 做 log-mel 频谱。注意：TF/Keras 版 YAMNet 的
-  原生输入是波形，导出 ONNX 时需把 mel 预处理一并入图，否则输入为 mel。
-  本实现按「输入为波形」处理；若转换出的 ONNX 输入是 mel，请用
-  scripts/convert_yamnet_tflite_to_onnx.py 时确保波形入图。
+- 模型的「输入」由 input_mode 决定（见下）：
+  - "waveform"  模型直接吃波形，mel 预处理已 bake 进图
+               （TF Hub Keras 版，scripts/convert_yamnet_tflite_to_onnx.py 转出）
+  - "mel"       模型吃 log-mel 频谱 (1,1,96,64)，由 mel_frontend.py 算
+               （Qualcomm YamNet.onnx，config 默认）
+  两种模式各对应一种 ONNX 权重，不可混用：用 mel 版权重须 input_mode=mel。
 
 输出：521 类概率；本模块聚焦哭声相关类别，聚合为单一 confidence。
 
@@ -16,10 +18,6 @@ backends.get_backend() 按 config.model.backend 选择：
 - "openvino"   原生 OpenVINO（CPU，有 /dev/dri 时上 iGPU）
 - "onnxruntime" ONNX Runtime + EP 列表
 两者都能直接读 ONNX，无需转换。详见 src/backends/__init__.py。
-
-输入模式（config.model.input_mode，v1.3）：
-- "waveform"  模型吃原始波形（mel 预处理 bake 进图，TF Hub Keras 版默认）
-- "mel"       模型吃 log-mel 频谱 (1,1,96,64)，需前端做 PCM→mel（见 mel_frontend.py）
 """
 from __future__ import annotations
 
@@ -59,9 +57,12 @@ class YAMNetInference:
         self.cry_classes = cry_classes
         if not self.onnx_path.exists():
             raise FileNotFoundError(
-                f"YAMNet ONNX 不存在：{self.onnx_path}。"
-                "请先运行 scripts/convert_yamnet_tflite_to_onnx.py，"
-                "或下载预训练权重到 models/yamnet/。"
+                f"YAMNet ONNX 不存在：{self.onnx_path}。\n"
+                "获取权重（二选一，须与 config 的 input_mode 对应）：\n"
+                "  • mel 版（默认 input_mode=mel）：从 huggingface.co/qualcomm/YamNet\n"
+                "    下载 YamNet.onnx，改名放入 models/yamnet/yamnet.onnx。\n"
+                "  • 波形版（input_mode=waveform）：运行\n"
+                "    scripts/convert_yamnet_tflite_to_onnx.py 转换 TF Hub 权重。"
             )
         # 输入模式：waveform（原始波形入图）或 mel（前端做 PCM→log-mel）
         if input_mode not in ("waveform", "mel"):

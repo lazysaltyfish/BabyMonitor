@@ -51,11 +51,16 @@ BabyMonitor/
 cp .env.example .env
 # 编辑 .env：填摄像头 RTSP URL、MQTT 凭据、RENDER_GID（getent group render）、CAM01_HOST（宿主机内网 IP）
 
-# 2. 生成 YAMNet 哭声检测模型（音频微服务依赖，缺则容器崩溃重启）
-#    需要 Python + 联网（从 TF Hub 拉权重），约下载 20MB：
-pip install tensorflow tensorflow-hub tf2onnx onnxruntime
-python scripts/convert_yamnet_tflite_to_onnx.py
-#    产出 models/yamnet/yamnet.onnx + yamnet_labels.txt
+# 2. 获取 YAMNet 哭声检测模型（音频微服务依赖，缺则容器崩溃重启）
+#    默认用 Qualcomm mel 输入版（config.example.yaml 的 input_mode: mel）。
+#    从 HuggingFace 下载 YamNet.onnx → 改名 yamnet.onnx，再取标签文件：
+#      https://huggingface.co/qualcomm/YamNet
+cp <下载的 YamNet.onnx> models/yamnet/yamnet.onnx
+#    标签文件 yamnet_labels.txt：521 类，见 models/yamnet/README.md
+#
+#    （备选）若要波形输入版（mel 预处理 bake 进图，input_mode 改回 waveform）：
+#    pip install "tensorflow==2.15.1" "tensorflow-hub<0.17" tf2onnx "onnx==1.15.0"
+#    python scripts/convert_yamnet_tflite_to_onnx.py
 
 # 3. 生成 Mosquitto 密码文件（需本地 mosquitto_passwd 或 docker，二选一）
 bash scripts/gen_mosquitto_passwords.sh
