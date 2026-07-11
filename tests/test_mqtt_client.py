@@ -271,8 +271,10 @@ def test_non_success_publish_rc_is_raised(mock_mqtt):
     mock_mqtt.publish.return_value = failed
     client = make_client(mock_mqtt)
 
-    with pytest.raises(RuntimeError, match="MQTT publish failed"):
+    with pytest.raises(RuntimeError, match="MQTT publish failed") as raised:
         client.publish_crying(False)
+
+    assert getattr(raised.value, "rc", None) == mqtt.MQTT_ERR_NO_CONN
 
 
 def test_stop_waits_for_offline_publish_with_a_timeout(mock_mqtt):
@@ -347,6 +349,24 @@ def test_stop_stops_loop_when_disconnect_raises(mock_mqtt):
     mock_mqtt.loop_stop.assert_called_once_with()
 
 
+def test_stop_preserves_publish_failure_when_cleanup_also_fails(
+    mock_mqtt, caplog
+):
+    failed = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
+    mock_mqtt.publish.side_effect = None
+    mock_mqtt.publish.return_value = failed
+    mock_mqtt.disconnect.side_effect = RuntimeError("disconnect failed")
+    mock_mqtt.loop_stop.side_effect = RuntimeError("loop stop failed")
+    client = make_client(mock_mqtt)
+
+    with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
+        with pytest.raises(RuntimeError, match="MQTT publish failed") as raised:
+            client.stop()
+
+    assert getattr(raised.value, "rc", None) == mqtt.MQTT_ERR_NO_CONN
+    assert caplog.text.count("MQTT 停止清理失败") == 2
+
+
 def test_expected_disconnect_does_not_log_reconnect_warning(mock_mqtt, caplog):
     client = make_client(mock_mqtt)
     client.stop()
@@ -394,13 +414,66 @@ def test_connect_logs_availability_failure_without_publishing_state(
     assert "MQTT 上线发布失败" in caplog.text
 
 
-def test_connect_rolls_online_back_to_offline_when_state_publish_fails(
+def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
     mock_mqtt, caplog
 ):
     successful_discovery = [make_publish_info() for _ in range(5)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
+    mock_mqtt.is_connected.return_value = True
+    mock_mqtt.publish.side_effect = [
+        *successful_discovery,
+        online,
+        failed_state,
+    ]
+    client = make_client(mock_mqtt)
+
+    with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
+        client._on_connect(client._client, None, None, 0)
+
+    calls = mock_mqtt.publish.call_args_list
+    assert len(calls) == 7
+    assert calls[-1].args[0].endswith("/status/crying")
+    availability_payloads = [
+        call.kwargs["payload"]
+        for call in calls
+        if "/availability/" in call.args[0]
+    ]
+    assert availability_payloads == ["online"]
+    assert "MQTT 上线发布失败" in caplog.text
+
+
+def test_connect_does_not_rollback_non_connection_error_when_disconnected(
+    mock_mqtt, caplog
+):
+    successful_discovery = [make_publish_info() for _ in range(5)]
+    online = make_publish_info()
+    failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
+    mock_mqtt.is_connected.return_value = False
+    mock_mqtt.publish.side_effect = [
+        *successful_discovery,
+        online,
+        failed_state,
+    ]
+    client = make_client(mock_mqtt)
+
+    with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
+        client._on_connect(client._client, None, None, 0)
+
+    calls = mock_mqtt.publish.call_args_list
+    assert len(calls) == 7
+    assert calls[-1].args[0].endswith("/status/crying")
+    assert "MQTT 上线发布失败" in caplog.text
+
+
+def test_connect_rolls_back_non_connection_error_while_still_connected(
+    mock_mqtt, caplog
+):
+    successful_discovery = [make_publish_info() for _ in range(5)]
+    online = make_publish_info()
+    failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     offline = make_publish_info()
+    mock_mqtt.is_connected.return_value = True
     mock_mqtt.publish.side_effect = [
         *successful_discovery,
         online,
@@ -425,8 +498,9 @@ def test_connect_logs_rollback_failure_without_hiding_state_failure(
 ):
     successful_discovery = [make_publish_info() for _ in range(5)]
     online = make_publish_info()
-    failed_state = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
+    failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     failed_rollback = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
+    mock_mqtt.is_connected.return_value = True
     mock_mqtt.publish.side_effect = [
         *successful_discovery,
         online,

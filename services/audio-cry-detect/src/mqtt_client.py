@@ -19,6 +19,18 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
+class MQTTPublishError(RuntimeError):
+    """A paho publish request that was not accepted successfully."""
+
+    def __init__(self, topic: str, rc) -> None:
+        self.topic = topic
+        self.rc = rc
+        super().__init__(
+            f"MQTT publish failed for {topic}: "
+            f"rc={rc} ({mqtt.error_string(rc)})"
+        )
+
+
 class MQTTClient:
     """Publish service availability, health, state, events, and diagnostics."""
 
@@ -71,9 +83,17 @@ class MQTTClient:
                 self._publish_availability("online")
                 marked_online = True
                 self._publish_crying_state(emit_event=False)
-            except Exception:
+            except Exception as error:
                 log.exception("MQTT 上线发布失败")
-                if marked_online:
+                can_rollback = (
+                    marked_online
+                    and not (
+                        isinstance(error, MQTTPublishError)
+                        and error.rc == mqtt.MQTT_ERR_NO_CONN
+                    )
+                    and self._client.is_connected()
+                )
+                if can_rollback:
                     try:
                         self._publish_availability("offline")
                     except Exception:
@@ -94,16 +114,30 @@ class MQTTClient:
 
     def stop(self) -> None:
         self._stopping = True
+        failure: BaseException | None = None
         try:
-            info = self._publish_availability("offline")
-            info.wait_for_publish(timeout=STOP_PUBLISH_TIMEOUT_SEC)
-            if not info.is_published():
-                raise TimeoutError("MQTT offline publish timed out")
+            try:
+                info = self._publish_availability("offline")
+                info.wait_for_publish(timeout=STOP_PUBLISH_TIMEOUT_SEC)
+                if not info.is_published():
+                    raise TimeoutError("MQTT offline publish timed out")
+            except BaseException as error:
+                failure = error
         finally:
             try:
                 self._client.disconnect()
-            finally:
+            except BaseException as error:
+                log.exception("MQTT 停止清理失败: disconnect")
+                if failure is None:
+                    failure = error
+            try:
                 self._client.loop_stop()
+            except BaseException as error:
+                log.exception("MQTT 停止清理失败: loop_stop")
+                if failure is None:
+                    failure = error
+        if failure is not None:
+            raise failure
 
     def _publish(self, topic: str, *, payload: str, retain: bool):
         info = self._client.publish(
@@ -113,10 +147,7 @@ class MQTTClient:
             retain=retain,
         )
         if info.rc != mqtt.MQTT_ERR_SUCCESS:
-            raise RuntimeError(
-                f"MQTT publish failed for {topic}: "
-                f"rc={info.rc} ({mqtt.error_string(info.rc)})"
-            )
+            raise MQTTPublishError(topic, info.rc)
         return info
 
     def _publish_availability(self, value: str):
