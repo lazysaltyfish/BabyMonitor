@@ -3,6 +3,26 @@ import mqtt_contract as C
 import pytest
 
 
+def test_contract_uses_configured_business_prefix():
+    contract = C.MQTTContract("family/baby", "ha")
+    assert contract.status("cam_1", "crying") == "family/baby/cam_1/status/crying"
+    assert contract.availability("cam_1", C.SERVICE_AUDIO_CRY) == (
+        "family/baby/cam_1/availability/audio-cry-detect"
+    )
+
+
+def test_contract_uses_configured_discovery_prefix():
+    contract = C.MQTTContract("baby", "custom-ha")
+    assert contract.discovery("binary_sensor", "cam_1", "crying") == (
+        "custom-ha/binary_sensor/cam_1/crying/config"
+    )
+
+
+def test_contract_normalizes_outer_slashes():
+    contract = C.MQTTContract("/baby/", "/homeassistant/")
+    assert contract.health("cam", "audio") == "baby/cam/health/audio"
+
+
 class TestTopicConstruction:
     """§3.1 topic 命名规范。"""
 
