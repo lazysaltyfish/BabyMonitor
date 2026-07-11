@@ -3,11 +3,76 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _required(env: Mapping[str, str], key: str) -> str:
+    value = env.get(key, "").strip()
+    if not value or "${" in value:
+        raise ConfigError(f"required environment variable {key} is missing or unresolved")
+    return value
+
+
+def _parse_bool(value: str, key: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{key} must be true or false")
+
+
+@dataclass(frozen=True)
+class ExternalSettings:
+    camera_id: str
+    camera_audio_rtsp_url: str
+    mqtt_host: str
+    mqtt_port: int
+    mqtt_username: str
+    mqtt_password: str
+    mqtt_tls: bool
+    mqtt_ca_cert: str | None
+    mqtt_discovery_prefix: str
+    mqtt_topic_prefix: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> "ExternalSettings":
+        camera_id = _required(env, "CAMERA_ID")
+        if not re.fullmatch(r"[a-z0-9_-]+", camera_id):
+            raise ConfigError("CAMERA_ID must match [a-z0-9_-]+")
+        try:
+            port = int(env.get("MQTT_PORT", "1883"))
+        except ValueError as exc:
+            raise ConfigError("MQTT_PORT must be an integer") from exc
+        if not 1 <= port <= 65535:
+            raise ConfigError("MQTT_PORT must be between 1 and 65535")
+        tls = _parse_bool(env.get("MQTT_TLS", "false"), "MQTT_TLS")
+        discovery_prefix = env.get("MQTT_DISCOVERY_PREFIX", "homeassistant").strip(" /")
+        topic_prefix = env.get("MQTT_TOPIC_PREFIX", "babymonitor").strip(" /")
+        if not discovery_prefix or not topic_prefix:
+            raise ConfigError("MQTT prefixes must not be empty")
+        return cls(
+            camera_id=camera_id,
+            camera_audio_rtsp_url=_required(env, "CAMERA_AUDIO_RTSP_URL"),
+            mqtt_host=_required(env, "MQTT_HOST"),
+            mqtt_port=port,
+            mqtt_username=_required(env, "MQTT_USERNAME"),
+            mqtt_password=_required(env, "MQTT_PASSWORD"),
+            mqtt_tls=tls,
+            mqtt_ca_cert=env.get("MQTT_CA_CERT", "").strip() or None,
+            mqtt_discovery_prefix=discovery_prefix,
+            mqtt_topic_prefix=topic_prefix,
+        )
 
 
 def _expand_env(value):

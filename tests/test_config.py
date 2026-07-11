@@ -62,33 +62,22 @@ class TestLoadConfig:
         with pytest.raises(FileNotFoundError):
             load_config(tmp_path / "nope.yaml")
 
-    def test_loads_real_example_config(self, monkeypatch):
-        """加载真实的 services/audio-cry-detect/config.example.yaml，
-        注入必需环境变量后应能解析。"""
+    def test_loads_real_example_config(self):
+        """真实示例配置应能解析，并保留本地分析参数。"""
         from pathlib import Path
-        for k, v in {
-            "CAM01_AUDIO_RTSP_URL": "rtsp://test/stream",
-            "MQTT_USER": "u", "MQTT_PASSWORD": "p",
-            "MQTT_HOST": "127.0.0.1",
-        }.items():
-            monkeypatch.setenv(k, v)
         p = Path("services/audio-cry-detect/config.example.yaml")
         cfg = load_config(p)
-        assert cfg["camera"]["audio_rtsp_url"] == "rtsp://test/stream"
-        assert cfg["mqtt"]["user"] == "u"
-        # mqtt.host 须用 ${MQTT_HOST} 占位符（host 网络模式无 Docker DNS，
-        # 靠环境变量切 127.0.0.1 / mosquitto），迁移时改 .env 即可
-        assert cfg["mqtt"]["host"] == "127.0.0.1"
+        assert "ffmpeg" in cfg["camera"]
         assert cfg["audio"]["sample_rate"] == 16000
         assert cfg["audio"]["chunk_seconds"] == 0.96
 
-    def test_mqtt_host_uses_env_placeholder(self, monkeypatch):
-        """config.example.yaml 的 mqtt.host 必须是 ${MQTT_HOST} 占位符，
-        而非硬编码（host/bridge 网络模式 broker 地址不同，靠 env 切换）。"""
+    def test_real_example_excludes_external_addresses_and_credentials(self):
+        """摄像头身份、外部地址和 MQTT 凭据必须只来自环境变量。"""
         import yaml
         from pathlib import Path
         raw = yaml.safe_load(
             Path("services/audio-cry-detect/config.example.yaml").read_text()
         )
-        assert raw["mqtt"]["host"] == "${MQTT_HOST}", \
-            "mqtt.host 应为 ${MQTT_HOST} 占位符，当前为硬编码值"
+        assert "id" not in raw["camera"]
+        assert "audio_rtsp_url" not in raw["camera"]
+        assert "mqtt" not in raw
