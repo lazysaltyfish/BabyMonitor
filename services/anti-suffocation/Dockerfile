@@ -6,7 +6,7 @@
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV TZ=Asia/Shanghai
+ENV TZ=Asia/Tokyo
 
 # ---- Intel GPU 运行时（OpenVINO GPU 插件依赖）----
 RUN apt-get update && apt-get install -y --no-install-recommends \

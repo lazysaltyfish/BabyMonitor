@@ -1,2 +1,0 @@
-# 输入布尔（当前无本地蜂鸣器，报警走手机推送 T1）。
-# 原 buzzer_pulse / buzzer_continuous 已移除，待接入本地报警设备时再加回。

@@ -3,7 +3,6 @@
 
 camera:
   id: nursery_cam_01
-  rtsp_url: ${CAM01_RTSP_URL}
   roi:
     # 婴儿床 ROI（与 Frigate zones.crib 一致），推理时裁剪加速
     # [x1, y1, x2, y2]
@@ -36,14 +35,6 @@ alarm:
   persistence_sec: 10.0
   # 中途连续 unknown 帧数超此 → 复位（婴儿可能离床）
   clear_unknown_frames: 3
-
-mqtt:
-  host: mosquitto
-  port: 1883
-  user: ${MQTT_USER}
-  password: ${MQTT_PASSWORD}
-  client_id: anti-suffocation
-  heartbeat_interval_sec: 15
 
 health:
   inference_stale_sec: 10

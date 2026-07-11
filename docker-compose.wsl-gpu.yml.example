@@ -1,0 +1,8 @@
+services:
+  audio-cry-detect:
+    volumes:
+      - /usr/lib/wsl:/usr/lib/wsl:ro
+    devices:
+      - /dev/dxg:/dev/dxg
+    environment:
+      LD_LIBRARY_PATH: /usr/lib/wsl/lib
