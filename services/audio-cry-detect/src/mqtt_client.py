@@ -12,6 +12,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]
 import mqtt_contract as C  # noqa: E402
 
 log = logging.getLogger(__name__)
+STOP_PUBLISH_TIMEOUT_SEC = 5.0
 
 
 def _now_iso() -> str:
@@ -38,6 +39,7 @@ class MQTTClient:
         self.service = service
         self.contract = contract
         self._latest_crying = False
+        self._stopping = False
         self._host = host
         self._port = port
 
@@ -63,29 +65,64 @@ class MQTTClient:
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code == 0:
             log.info("MQTT 已连接 %s:%d", self._host, self._port)
-            self.publish_discovery()
-            self._publish_availability("online")
-            self._publish_crying_state(emit_event=False)
+            marked_online = False
+            try:
+                self.publish_discovery()
+                self._publish_availability("online")
+                marked_online = True
+                self._publish_crying_state(emit_event=False)
+            except Exception:
+                log.exception("MQTT 上线发布失败")
+                if marked_online:
+                    try:
+                        self._publish_availability("offline")
+                    except Exception:
+                        log.exception("MQTT 上线回滚失败")
         else:
             log.error("MQTT 连接失败，reason_code=%s", reason_code)
 
     def _on_disconnect(self, client, userdata, *args, **kwargs):
-        log.warning("MQTT 断开，将自动重连")
+        if self._stopping:
+            log.info("MQTT 已主动断开")
+        else:
+            log.warning("MQTT 断开，将自动重连")
 
     def start(self) -> None:
+        self._stopping = False
         self._client.connect(self._host, self._port, keepalive=60)
         self._client.loop_start()
 
     def stop(self) -> None:
-        self._publish_availability("offline")
-        self._client.disconnect()
-        self._client.loop_stop()
+        self._stopping = True
+        try:
+            info = self._publish_availability("offline")
+            info.wait_for_publish(timeout=STOP_PUBLISH_TIMEOUT_SEC)
+            if not info.is_published():
+                raise TimeoutError("MQTT offline publish timed out")
+        finally:
+            try:
+                self._client.disconnect()
+            finally:
+                self._client.loop_stop()
 
-    def _publish_availability(self, value: str) -> None:
-        self._client.publish(
+    def _publish(self, topic: str, *, payload: str, retain: bool):
+        info = self._client.publish(
+            topic,
+            payload=payload,
+            qos=C.QOS_AT_LEAST_ONCE,
+            retain=retain,
+        )
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(
+                f"MQTT publish failed for {topic}: "
+                f"rc={info.rc} ({mqtt.error_string(info.rc)})"
+            )
+        return info
+
+    def _publish_availability(self, value: str):
+        return self._publish(
             self.contract.availability(self.camera_id, self.service),
             payload=value,
-            qos=C.QOS_AT_LEAST_ONCE,
             retain=True,
         )
 
@@ -181,10 +218,9 @@ class MQTTClient:
         )
 
     def _publish_one_discovery(self, component, node, entity, config) -> None:
-        self._client.publish(
+        self._publish(
             self.contract.discovery(component, node, entity),
             payload=json.dumps(config),
-            qos=C.QOS_AT_LEAST_ONCE,
             retain=True,
         )
 
@@ -208,17 +244,15 @@ class MQTTClient:
         )
         payload["timestamp"] = _now_iso()
         encoded = json.dumps(payload)
-        self._client.publish(
+        self._publish(
             self.contract.status(self.camera_id, "crying"),
             payload=encoded,
-            qos=C.QOS_AT_LEAST_ONCE,
             retain=True,
         )
         if emit_event:
-            self._client.publish(
+            self._publish(
                 self.contract.event(self.camera_id, "crying"),
                 payload=encoded,
-                qos=C.QOS_AT_LEAST_ONCE,
                 retain=False,
             )
 
@@ -232,10 +266,9 @@ class MQTTClient:
     ) -> None:
         health = C.make_payload(self.camera_id, self.service, state, **metadata)
         health["timestamp"] = _now_iso()
-        self._client.publish(
+        self._publish(
             self.contract.health(self.camera_id, self.service),
             payload=json.dumps(health),
-            qos=C.QOS_AT_LEAST_ONCE,
             retain=False,
         )
         stats = {
@@ -245,9 +278,8 @@ class MQTTClient:
             "latest_confidence": latest_confidence,
             "last_inference_at": last_inference_at,
         }
-        self._client.publish(
+        self._publish(
             self.contract.stats(self.camera_id, self.service),
             payload=json.dumps(stats),
-            qos=C.QOS_AT_LEAST_ONCE,
             retain=False,
         )
