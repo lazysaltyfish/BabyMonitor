@@ -54,8 +54,6 @@ COPY services/audio-cry-detect/src /app/src
 COPY services/shared /app/shared
 
 ENV PYTHONPATH=/app:/app/shared
-# 关键：NEO 的 libigdrcl.so 需 dlopen WSL 提供的 libdxcore.so（/usr/lib/wsl/lib 由 compose 挂载）
-ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib
 # 限制推理线程数：OpenVINO/onnxruntime 默认起 核数 个线程做并行，且 spin-wait，
 # 导致 idle 时仍占满 CPU（实测 16 核机器 idle ~160%）。YAMNet 模型极小（推理 1ms），
 # 单线程足够且更快（无线程同步开销）。
