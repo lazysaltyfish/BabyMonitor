@@ -161,18 +161,63 @@
 
 ---
 
+## 8. 双机部署（基础设施主机 / 推理主机分离）
+
+> 本节约束针对拆分后的部署形态：Frigate + HA + Mosquitto 在「基础设施主机」
+> （`docker-compose.infra.yml.example`），feature 服务在「推理主机」
+> （`docker-compose.yml`）。两机经局域网 MQTT 通信。
+
+### 8.1 推理主机的 MQTT_HOST 必须填基础设施主机 IP
+
+**位置**：推理主机 `.env` 的 `MQTT_HOST`、`services/audio-cry-detect/config.example.yaml` 的 `mqtt.host`
+
+**约束**：跨机部署时，推理主机的 `MQTT_HOST` **必须填基础设施主机的内网 IP**（如 `192.168.1.x`），**不能**用 `127.0.0.1`（那是推理主机自己，没有 broker）或服务名 `mosquitto`（两机不同 compose，无 Docker DNS）。
+
+**根因**：§5.1 的 host 网络模式约束在跨机下依然成立 —— host 模式无 Docker DNS，`mqtt.host` 只认 IP/主机名。填错会导致 feature 服务连不上 broker → 不发心跳 → HA 侧实体显示 disconnected/unknown（但服务本身不崩，靠 paho 自动重连 + docker restart 兜底）。
+
+**基础设施主机**的 `MQTT_HOST` 仍填 `127.0.0.1`（broker 跑在本地）。
+
+### 8.2 两机必须同局域网且能双向路由
+
+**约束**：推理主机须能同时路由到 ① 摄像头 IP（拉 RTSP）② 基础设施主机 IP（连 MQTT）。基础设施主机须能路由到摄像头 IP（Frigate 拉流）。
+
+**违反后果**：跨机 MQTT 不通 → feature 服务无心跳 → HA 显示全部离线，且 feature 不发 discovery → 业务实体不注册。
+
+**验证**：`scripts/healthcheck.sh` 的第 1 步（Mosquitto 端口可达）在推理主机上即跨机连通性探测；第 2 步只查本机 feature 容器。
+
+### 8.3 拆分边界：feature 服务与 Frigate/HA 之间无直接调用
+
+**约束**：保持 feature 服务**仅经 MQTT** 与基础设施侧通信。**禁止**在 feature 服务源码里新增对 Frigate REST（:5000）、HA REST（:8123）、go2rtc（:8554/:8555）的直接 HTTP 调用 —— 这会引入跨机网络依赖，破坏拆分的解耦前提。
+
+**根因**：当前拆分成立的依据就是 `services/*/src` 零处引用 Frigate/HA。一旦引入直接调用，feature 服务就隐式依赖基础设施主机在线，且两机 IP 变动会连带改 feature 配置，丧失独立部署能力。
+
+**需要传数据给 Frigate/HA 时**：走 MQTT topic（见 `services/shared/mqtt_contract.py`），让 HA 侧订阅。新增 topic 须同步更新本契约文件。
+
+### 8.4 docker-compose 文件职责不可混淆
+
+**约束**：
+- `docker-compose.yml`：**只放 feature 服务**（audio-cry-detect / anti-suffocation）。不要把 mosquitto/frigate/HA 加回来。
+- `docker-compose.infra.yml.example`：**只放基础设施**（mosquitto/frigate/HA）。不要把 feature 服务加进来。
+
+**违反后果**：两边重复定义同名 `container_name`（`babymonitor-mosquitto` 等）会端口/容器名冲突；拆分意义丧失。
+
+---
+
 ## 改动检查清单（给 AI Agent）
 
 修改以下文件时，重新通读本文件对应章节：
 
 | 改了什么 | 必读章节 |
 |---------|---------|
-| docker-compose.yml 的网络/端口/healthcheck | §1 |
+| docker-compose.yml 的网络/端口/healthcheck | §1、§8 |
+| docker-compose.infra.yml.example 的网络/端口 | §1、§8 |
 | audio 的 Dockerfile | §2 |
 | frigate 的 config.yml | §3 |
 | HA 的 configuration.yaml | §4 |
 | audio 的 config.example.yaml | §5 |
 | scripts/ 下的部署脚本 | §6 |
 | 任何涉及时区的配置 | §7 |
+| feature 服务源码引入新外部依赖 | §8.3 |
+| .env 的 MQTT_HOST | §5.1、§8.1 |
 
 **提交前自检**：改动是否违反上述任一约束？如果违反了，是否有充分理由 + 更新了本文件说明？

@@ -24,18 +24,27 @@ FAILS=()
 warn() { echo "[WARN] $*" >&2; FAILS+=("$*"); }
 ok()   { echo "[OK]   $*"; }
 
-# 1) Mosquitto 端口可达
+# 1) Mosquitto 端口可达（双机部署下 MQTT_HOST 指向基础设施主机，此检查即跨机连通性）
 if timeout 3 bash -c "echo > /dev/tcp/${MQTT_HOST}/${MQTT_PORT}" 2>/dev/null; then
   ok "Mosquitto ${MQTT_HOST}:${MQTT_PORT} 可达"
 else
   warn "Mosquitto ${MQTT_HOST}:${MQTT_PORT} 不可达"
 fi
 
-# 2) 关键容器运行中（依赖 docker）
+# 2) feature 容器运行中（依赖 docker）
+#    双机部署：本机只跑 feature 服务；mosquitto/frigate/homeassistant 在基础设施主机
+#    （docker-compose.infra.yml），由那台主机的 healthcheck 负责，本机不查。
+#    audio-cry-detect 为 MVP 常驻；anti-suffocation 为 V2（默认注释），仅当对应容器
+#    存在时才检查，避免 V2 未启用时误报 watchdog 告警。
 if command -v docker >/dev/null 2>&1; then
-  for svc in mosquitto frigate homeassistant audio-cry-detect; do
+  for svc in audio-cry-detect anti-suffocation; do
     # 容器名：docker-compose.yml 里显式指定 container_name=babymonitor-${svc}（无后缀）。
     # 兼容回退：旧版自动生成的 babymonitor-${svc}-1 / babymonitor_${svc}_1。
+    # V2（anti-suffocation）默认未启用：若容器不存在则跳过，不算异常。
+    if ! docker ps -a --format '{{.Names}}' | grep -qx "babymonitor-${svc}" &&
+       ! docker ps -a --format '{{.Names}}' | grep -qx "babymonitor-${svc}-1"; then
+      [[ "$svc" == "anti-suffocation" ]] && continue   # V2 未启用，跳过
+    fi
     state=$(docker inspect -f '{{.State.Status}}' "babymonitor-${svc}" 2>/dev/null || \
             docker inspect -f '{{.State.Status}}' "babymonitor-${svc}-1" 2>/dev/null || \
             docker inspect -f '{{.State.Status}}' "babymonitor_${svc}_1" 2>/dev/null || \
