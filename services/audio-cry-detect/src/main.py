@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
 
 from src.audio_source import AudioSourceConfig, FFmpegAudioSource
-from src.config import load_config
+from src.config import ExternalSettings, load_config
 from src.health import HealthMonitor
 from src.mqtt_client import MQTTClient
 from src.smoothing import CrySmoothing, SmoothingConfig
@@ -42,6 +42,7 @@ def main() -> int:
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    external = ExternalSettings.from_env()
 
     # 组件装配
     model = YAMNetInference(
@@ -61,14 +62,20 @@ def main() -> int:
     ))
     health = HealthMonitor(inference_stale_sec=cfg["health"]["inference_stale_sec"])
 
-    mcfg = cfg["mqtt"]
+    contract = C.MQTTContract(
+        topic_prefix=external.mqtt_topic_prefix,
+        discovery_prefix=external.mqtt_discovery_prefix,
+    )
     mqtt_cli = MQTTClient(
-        host=mcfg["host"], port=mcfg["port"],
-        user=mcfg["user"], password=mcfg["password"],
-        client_id=mcfg["client_id"],
-        camera_id=cfg["camera"]["id"],
+        host=external.mqtt_host,
+        port=external.mqtt_port,
+        username=external.mqtt_username,
+        password=external.mqtt_password,
+        camera_id=external.camera_id,
         service=C.SERVICE_AUDIO_CRY,
-        heartbeat_interval_sec=mcfg["heartbeat_interval_sec"],
+        contract=contract,
+        tls=external.mqtt_tls,
+        ca_cert=external.mqtt_ca_cert,
     )
     mqtt_cli.start()
 
@@ -83,7 +90,7 @@ def main() -> int:
         try:
             conf = model.infer_cry_confidence(pcm)
             is_crying, flipped = smoothing.update(conf)
-            health.mark_inference()
+            health.mark_inference(conf)
             if flipped:
                 log.info("crying=%s conf=%.3f", is_crying, conf)
                 mqtt_cli.publish_crying(is_crying, confidence=conf)
@@ -97,7 +104,7 @@ def main() -> int:
     acfg = cfg["audio"]
     audio_src = FFmpegAudioSource(
         AudioSourceConfig(
-            rtsp_url=cfg["camera"]["audio_rtsp_url"],
+            rtsp_url=external.camera_audio_rtsp_url,
             sample_rate=acfg["sample_rate"],
             channels=acfg["channels"],
             chunk_seconds=acfg["chunk_seconds"],
@@ -110,14 +117,21 @@ def main() -> int:
         on_state=on_stream_state,
     )
 
-    # 健康状态周期发布（与心跳错开）
+    # 健康状态每 15 秒发布
     stop = threading.Event()
 
     def health_loop() -> None:
         while not stop.wait(15):
             state, detail = health.evaluate()
+            latest_confidence = detail.pop("latest_confidence")
+            last_inference_at = detail.pop("last_inference_at")
             try:
-                mqtt_cli.publish_state(state, **detail)
+                mqtt_cli.publish_health(
+                    state,
+                    latest_confidence=latest_confidence,
+                    last_inference_at=last_inference_at,
+                    **detail,
+                )
             except Exception:
                 log.exception("健康状态发布失败")
 

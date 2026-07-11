@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 
 
 class HealthMonitor:
@@ -19,6 +20,8 @@ class HealthMonitor:
         self._stream_state = "connecting"
         self._stream_detail: str | None = None
         self._last_inference_ts: float | None = None
+        self._latest_confidence: float | None = None
+        self._last_inference_at: str | None = None
         self._stale_sec = inference_stale_sec
 
     def set_stream_state(self, state: str, detail: str | None = None) -> None:
@@ -26,9 +29,13 @@ class HealthMonitor:
             self._stream_state = state
             self._stream_detail = detail
 
-    def mark_inference(self) -> None:
+    def mark_inference(self, confidence: float) -> None:
         with self._lock:
             self._last_inference_ts = time.monotonic()
+            self._latest_confidence = confidence
+            self._last_inference_at = datetime.fromtimestamp(
+                time.time(), tz=timezone.utc
+            ).isoformat(timespec="milliseconds")
 
     def evaluate(self) -> tuple[str, dict]:
         with self._lock:
@@ -49,5 +56,7 @@ class HealthMonitor:
                 "stream_state": self._stream_state,
                 "stream_detail": self._stream_detail,
                 "inference_stale": inf_stale,
+                "latest_confidence": self._latest_confidence,
+                "last_inference_at": self._last_inference_at,
             }
             return state, detail
