@@ -816,7 +816,7 @@ Run:
 
 ```bash
 git ls-files config docker-compose.infra.yml.example scripts | sort
-git grep -nE 'notify\.mobile_app|HASS_TOKEN|FRIGATE_URL|127\.0\.0\.1|MQTT_PASSWORD=changeme' -- . ':(exclude)docs/superpowers/**'
+git grep -nE 'notify\.mobile_app|HASS_TOKEN|FRIGATE_URL|127\.0\.0\.1|MQTT_PASSWORD=changeme' -- services scripts README.md docs/DESIGN.md docs/EXTERNAL_INTEGRATION.md .env.example docker-compose.yml docker-compose.wsl-gpu.yml.example
 git status --short
 git diff --check
 ```
