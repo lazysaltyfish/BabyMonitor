@@ -155,7 +155,7 @@ Discovery topic 形状为：
 
 crying 的 Discovery object 为 `{service}_crying`，`uniq_id` 为 `{camera_id}_{service}_crying`；其余四个诊断实体使用 `{camera_id}_{service}_{entity_key}`。因此同一 camera 下的不同服务不会争用 crying Discovery identity。HA 最终分配的 `entity_id` 属于外部安装，文档和运行时都不依赖它。
 
-这是从 legacy object `crying` / unique ID `{camera_id}_crying` 的身份迁移。每次启动或重连时，服务先向 legacy Discovery topic 发布空 retained payload 作为 tombstone，再发布新的 service-scoped 配置。升级已有 HA 安装后，操作者必须核对 entity registry，并检查自动化是否仍引用旧实体身份。
+这是从 legacy crying object `crying` / unique ID `{camera_id}_crying`，以及旧 `bm/{service}_health` health identity 的迁移。每次启动或重连时，服务只在当前 configured Discovery prefix 下发布空 retained payload 作为 tombstone，再发布新的 service-scoped 配置。默认 prefix 为 `homeassistant` 时会自然清理固定历史 topic；当前使用自定义 prefix 时，遗留在固定 `homeassistant` 下的 crying/health 配置由管理员一次性清理。升级已有 HA 安装后，操作者必须核对 entity registry，并检查自动化是否仍引用旧实体身份。
 
 ### 4.3 连接与重连顺序
 
@@ -169,7 +169,7 @@ MQTT 连接成功后按以下顺序执行：
 
 客户端 ID 由 camera 与 service 派生。连接失败由 MQTT 客户端自动退避重连；Discovery 或上线状态发布失败会记录错误，且不得错误宣称业务状态已上线。
 
-MQTT 客户端生命周期为 `NEW → STARTED → ONLINE → STOPPING → STOPPED`。完整 connect 序列与 stop 串行；进入 `STOPPING` 后 callback 不再发布。只有 Discovery、`online` availability 与当前 state 全部成功排队后才创建 `/tmp/babymonitor-mqtt-ready`，disconnect、connect failure 和 stop 都删除它。容器 `HEALTHCHECK` 以该文件表达 **MQTT readiness**；broker 持续不可达时进程继续自动重连，但 container health 为 `unhealthy`。
+MQTT 客户端生命周期为 `NEW → STARTED → ONLINE → STOPPING → STOPPED`。完整 connect 序列与 stop 串行；进入 `STOPPING` 后 callback 不再发布。只有 Discovery、`online` availability 与当前 state 全部成功排队后才创建 `/tmp/babymonitor-mqtt-ready`，main 在读取配置或构造模型前也会先删除可能由旧进程留下的 marker；disconnect、connect failure 和 stop 同样删除它。容器 `HEALTHCHECK` 以该文件表达 **MQTT readiness**，并提供 60 秒启动宽限；宽限后 broker 持续不可达时进程继续自动重连，但 container health 为 `unhealthy`。
 
 ## 5. Availability、health 与故障语义
 

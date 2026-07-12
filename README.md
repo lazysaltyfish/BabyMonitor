@@ -92,7 +92,7 @@ bash scripts/healthcheck.sh
 
 `healthcheck.sh` 只检查 BabyMonitor 自有容器，不监控外部 broker、HA、Frigate 或其宿主机。
 
-容器 `HEALTHCHECK` 检查 `/tmp/babymonitor-mqtt-ready`，因此 container health 表示 **MQTT readiness**：只有完整发布 Discovery、`online` availability 和当前 crying state 后才会 healthy。broker 始终不可达时，进程会继续自动重连，但容器保持 `unhealthy`；这不等同于音频/推理 health entity。
+容器 `HEALTHCHECK` 检查 `/tmp/babymonitor-mqtt-ready`，因此 container health 表示 **MQTT readiness**：只有完整发布 Discovery、`online` availability 和当前 crying state 后才会 healthy。容器启动有 60 秒启动宽限，供配置、模型和首次 broker 连接初始化；宽限后 broker 仍不可达时，进程会继续自动重连，但容器保持 `unhealthy`。这不等同于音频/推理 health entity。
 
 ## 环境变量
 
@@ -158,7 +158,7 @@ docker compose -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example up -d
 ## MQTT 行为摘要
 
 - Discovery 与 availability 为 retained；availability 使用 LWT 区分进程在线/离线。
-- crying Discovery object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。升级时服务先向旧 `{camera_id}/crying/config` 发布空 retained payload 作为 tombstone，再发布新身份；已有 HA 安装应核对 entity registry，并更新引用旧实体的自动化。
+- crying Discovery object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。升级时服务会在**当前 configured Discovery prefix** 下清理旧 `{camera_id}/crying/config` 和 `bm/{service}_health/config`，再发布新身份。若历史配置位于固定 `homeassistant` 而当前使用自定义 prefix，需由 broker 管理员一次性清理；已有 HA 安装还应核对旧 crying/health 的 entity registry 和自动化。
 - crying 状态为 retained，哭声进入事件为 non-retained。
 - health 与 stats 每 15 秒发布且不 retained。推理停止但 health loop 仍运行时会持续发布 `degraded`；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变 unavailable。
 - 重连会重发 Discovery、availability 与当前内存状态，不主动生成新的哭声 event；但 MQTT QoS 1 是 at-least-once，连接中断等情况下消息仍可能重复，消费方应按业务需要去重。

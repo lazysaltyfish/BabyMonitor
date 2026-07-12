@@ -43,7 +43,7 @@ uv run --extra dev pytest --cov
 | 主程序装配 | `test_main_wiring.py` | 环境设置注入、健康发布、signal/集中清理和无本地基础设施默认值 |
 | mel frontend | `test_mel_frontend.py` | 输出形状、padding、dtype、确定性与 Qualcomm 语义校准 |
 | MQTT 客户端 | `test_mqtt_client.py` | 线程安全 lifecycle、LWT、readiness marker、legacy Discovery 清理、availability、state/event、health/stats、重连、TLS 与幂等失败清理 |
-| MQTT broker smoke | `test_mqtt_broker_e2e.py` | Docker 随机 host port、disposable Mosquitto 后启动重连、旧 retained 删除、fresh observer 当前状态、connect/reconnect stop 和 graceful offline；Docker/image 不可用时明确 skip |
+| MQTT broker smoke | `test_mqtt_broker_e2e.py` | Docker 随机 host port；独立验证 delayed-broker 自动重连/新 retained/graceful stop，以及同一持续运行 broker 上 seed 旧 retained 后由 fresh observer 确认删除；Docker/image 不可用时明确 skip |
 | MQTT 契约 | `test_mqtt_contract.py` | 可配置 topic、payload、QoS 约定和 service ID |
 | 模型工具 | `test_model_tooling.py` | 官方 YAMNet class map URL 与包逗号 `display_name` 解析 |
 | 仓库边界 | `test_repository_boundary.py` | 不携带外部基础设施资产、无运行时直连、CPU 基础 Compose、MQTT readiness HEALTHCHECK 和文档边界 |

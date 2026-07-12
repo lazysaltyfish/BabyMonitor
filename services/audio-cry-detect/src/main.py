@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
 from src.audio_source import AudioSourceConfig, FFmpegAudioSource
 from src.config import ExternalSettings, load_config
 from src.health import HealthMonitor
-from src.mqtt_client import MQTTClient
+from src.mqtt_client import MQTTClient, clear_mqtt_readiness_marker
 from src.smoothing import CrySmoothing, SmoothingConfig
 from src.yamnet_inference import YAMNetInference
 import mqtt_contract as C
@@ -37,6 +37,7 @@ HEALTH_THREAD_JOIN_TIMEOUT_SEC = 5.0
 
 
 def main() -> int:
+    clear_mqtt_readiness_marker()
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="/app/config.yaml")
     args = parser.parse_args()

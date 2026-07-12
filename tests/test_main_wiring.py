@@ -119,6 +119,30 @@ def test_health_loop_publishes_inference_diagnostics_every_15_seconds():
     assert "publish_state" not in source
 
 
+def test_main_clears_stale_readiness_before_loading_config(
+    monkeypatch, tmp_path
+):
+    import src.mqtt_client as mqtt_module
+
+    marker = tmp_path / "stale-mqtt-ready"
+    marker.write_text("online\n", encoding="utf-8")
+    model = MagicMock()
+    monkeypatch.setattr(mqtt_module, "MQTT_READINESS_PATH", marker)
+    monkeypatch.setattr(
+        main_module,
+        "load_config",
+        MagicMock(side_effect=RuntimeError("invalid config")),
+    )
+    monkeypatch.setattr(main_module, "YAMNetInference", model)
+    monkeypatch.setattr(main_module.sys, "argv", ["main", "--config", "bad"])
+
+    with pytest.raises(RuntimeError, match="invalid config"):
+        main_module.main()
+
+    assert not marker.exists()
+    model.assert_not_called()
+
+
 def test_main_stops_health_audio_and_mqtt_after_audio_source_returns(monkeypatch):
     mqtt, audio, health_thread, events = _run_main_with_fakes(monkeypatch)
     health_thread.join.side_effect = lambda **kwargs: events.append("health_join")

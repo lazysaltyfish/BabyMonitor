@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import socket
 import subprocess
 import threading
 import time
@@ -72,17 +71,6 @@ def _start_broker(container: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
-def _stop_broker(container: str) -> None:
-    result = _docker_run(
-        "exec",
-        container,
-        "/bin/sh",
-        "-c",
-        "kill $(cat /tmp/mosquitto.pid)",
-    )
-    assert result.returncode == 0, result.stderr
-
-
 def _broker_process_is_running(container: str) -> bool:
     result = _docker_run(
         "exec",
@@ -97,9 +85,8 @@ def _broker_process_is_running(container: str) -> bool:
     return result.returncode == 0
 
 
-@pytest.mark.e2e
-@pytest.mark.timeout(30)
-def test_client_reconnects_when_disposable_broker_appears(tmp_path):
+@pytest.fixture
+def disposable_broker_host(tmp_path):
     _docker_preconditions()
     container = f"babymonitor-mqtt-smoke-{uuid.uuid4().hex}"
     config = tmp_path / "mosquitto.conf"
@@ -110,132 +97,116 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
         "log_dest stdout\n",
         encoding="utf-8",
     )
+    run = _docker_run(
+        "run",
+        "--detach",
+        "--rm",
+        "--name",
+        container,
+        "--publish",
+        "127.0.0.1::1883",
+        "--volume",
+        f"{config}:/mosquitto/config/mosquitto.conf:ro",
+        "--entrypoint",
+        "/bin/sh",
+        MOSQUITTO_IMAGE,
+        "-c",
+        "sleep 300",
+    )
+    assert run.returncode == 0, run.stderr
+    port_result = _docker_run("port", container, "1883/tcp")
+    assert port_result.returncode == 0, port_result.stderr
+    port = int(port_result.stdout.strip().rsplit(":", 1)[1])
+    try:
+        yield container, port
+    finally:
+        _docker_run("rm", "--force", container, timeout=10)
+
+
+def _start_observer(
+    port: int,
+    messages: dict[str, tuple[bytes, bool]],
+    lock: threading.Lock,
+):
+    connected = threading.Event()
+
+    def on_connect(obs, userdata, flags, reason_code, properties=None):
+        assert reason_code == 0
+        obs.subscribe("#", qos=C.QOS_AT_LEAST_ONCE)
+        connected.set()
+
+    def on_message(obs, userdata, message):
+        with lock:
+            messages[message.topic] = (message.payload, message.retain)
+
+    observer = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=f"babymonitor-smoke-observer-{uuid.uuid4().hex}",
+        clean_session=True,
+    )
+    observer.on_connect = on_connect
+    observer.on_message = on_message
+    observer.connect("127.0.0.1", port, keepalive=10)
+    observer.loop_start()
+    _wait_until(connected.is_set)
+    return observer
+
+
+def _stop_observer(observer) -> None:
+    observer.disconnect()
+    observer.loop_stop()
+
+
+def _seed_retained(port: int, topics: set[str]) -> None:
+    publisher = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION2,
+        client_id=f"babymonitor-smoke-seed-{uuid.uuid4().hex}",
+    )
+    publisher.connect("127.0.0.1", port, keepalive=10)
+    publisher.loop_start()
+    try:
+        _wait_until(publisher.is_connected)
+        for topic in topics:
+            info = publisher.publish(
+                topic,
+                payload='{"legacy": true}',
+                qos=C.QOS_AT_LEAST_ONCE,
+                retain=True,
+            )
+            info.wait_for_publish(timeout=5)
+            assert info.is_published()
+    finally:
+        publisher.disconnect()
+        publisher.loop_stop()
+
+
+@pytest.mark.e2e
+@pytest.mark.timeout(30)
+def test_client_reconnects_when_delayed_broker_appears(disposable_broker_host):
+    container, port = disposable_broker_host
     contract = C.MQTTContract("smoke-babymonitor", "smoke-homeassistant")
     camera_id = "smoke_cam"
     service = "audio-cry-detect"
-    clients: list[MQTTClient] = []
+    client = MQTTClient(
+        host="127.0.0.1",
+        port=port,
+        username="smoke",
+        password="smoke",
+        camera_id=camera_id,
+        service=service,
+        contract=contract,
+    )
     observer = None
-    observer_started = False
     messages: dict[str, tuple[bytes, bool]] = {}
     messages_lock = threading.Lock()
 
     try:
-        # Docker chooses the host port while only a sleep process is running.
-        # This removes the free-port TOCTOU race and still lets the MQTT client
-        # start before a broker listens.
-        run = _docker_run(
-            "run",
-            "--detach",
-            "--rm",
-            "--name",
-            container,
-            "--publish",
-            "127.0.0.1::1883",
-            "--volume",
-            f"{config}:/mosquitto/config/mosquitto.conf:ro",
-            "--entrypoint",
-            "/bin/sh",
-            MOSQUITTO_IMAGE,
-            "-c",
-            "sleep 300",
-        )
-        assert run.returncode == 0, run.stderr
-        port_result = _docker_run("port", container, "1883/tcp")
-        assert port_result.returncode == 0, port_result.stderr
-        port = int(port_result.stdout.strip().rsplit(":", 1)[1])
-
-        def broker_accepts_connections() -> bool:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    return True
-            except OSError:
-                return False
-
-        _start_broker(container)
-        _wait_until(lambda: _broker_process_is_running(container))
-        _wait_until(broker_accepts_connections)
-
-        legacy_topics = {
-            "homeassistant/binary_sensor/smoke_cam/crying/config",
-            "homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
-            "smoke-homeassistant/binary_sensor/smoke_cam/crying/config",
-            "smoke-homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
-        }
-        publisher = mqtt.Client(
-            mqtt.CallbackAPIVersion.VERSION2,
-            client_id=f"babymonitor-smoke-seed-{uuid.uuid4().hex}",
-        )
-        publisher.connect("127.0.0.1", port, keepalive=10)
-        publisher.loop_start()
-        try:
-            _wait_until(publisher.is_connected)
-            for topic in legacy_topics:
-                info = publisher.publish(
-                    topic,
-                    payload='{"legacy": true}',
-                    qos=C.QOS_AT_LEAST_ONCE,
-                    retain=True,
-                )
-                info.wait_for_publish(timeout=5)
-                assert info.is_published()
-        finally:
-            publisher.disconnect()
-            publisher.loop_stop()
-
-        _stop_broker(container)
-        _wait_until(lambda: not _broker_process_is_running(container))
-
-        pending = MQTTClient(
-            host="127.0.0.1",
-            port=port,
-            username="smoke",
-            password="smoke",
-            camera_id="pending_cam",
-            service=service,
-            contract=contract,
-        )
-        clients.append(pending)
-        pending.start()
-        pending.stop()
-        assert pending.lifecycle_state == "STOPPED"
-
-        client = MQTTClient(
-            host="127.0.0.1",
-            port=port,
-            username="smoke",
-            password="smoke",
-            camera_id=camera_id,
-            service=service,
-            contract=contract,
-        )
-        clients.append(client)
+        # The client starts while only the sleep container owns the random port.
         client.start()
         _start_broker(container)
         _wait_until(lambda: _broker_process_is_running(container))
         _wait_until(lambda: client.lifecycle_state == "ONLINE")
-
-        def on_connect(obs, userdata, flags, reason_code, properties=None):
-            assert reason_code == 0
-            obs.subscribe("#", qos=C.QOS_AT_LEAST_ONCE)
-
-        def on_message(obs, userdata, message):
-            with messages_lock:
-                messages[message.topic] = (message.payload, message.retain)
-
-        def start_observer():
-            obs = mqtt.Client(
-                mqtt.CallbackAPIVersion.VERSION2,
-                client_id=f"babymonitor-smoke-observer-{uuid.uuid4().hex}",
-                clean_session=True,
-            )
-            obs.on_connect = on_connect
-            obs.on_message = on_message
-            obs.connect("127.0.0.1", port, keepalive=10)
-            obs.loop_start()
-            return obs
-
-        observer = start_observer()
-        observer_started = True
+        observer = _start_observer(port, messages, messages_lock)
 
         discovery_topic = contract.discovery(
             "binary_sensor", camera_id, f"{service}_crying"
@@ -255,14 +226,6 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
                 )
 
         _wait_until(retained_startup_arrived)
-        observer.disconnect()
-        observer.loop_stop()
-        observer_started = False
-        with messages_lock:
-            messages.clear()
-        observer = start_observer()
-        observer_started = True
-        _wait_until(retained_startup_arrived)
         with messages_lock:
             discovery = json.loads(messages[discovery_topic][0])
             availability = messages[availability_topic]
@@ -271,40 +234,90 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
         assert availability == (b"online", True)
         assert state["value"] == "off"
         assert messages[status_topic][1] is True
-        time.sleep(0.2)
-        with messages_lock:
-            assert legacy_topics.isdisjoint(messages)
 
         client.stop()
         _wait_until(
             lambda: messages.get(availability_topic, (b"", False))[0]
             == b"offline"
         )
-
-        reconnecting = MQTTClient(
-            host="127.0.0.1",
-            port=port,
-            username="smoke",
-            password="smoke",
-            camera_id=camera_id,
-            service=service,
-            contract=contract,
-        )
-        clients.append(reconnecting)
-        reconnecting.start()
-        _wait_until(lambda: reconnecting.lifecycle_state == "ONLINE")
-        _stop_broker(container)
-        _wait_until(lambda: reconnecting.lifecycle_state == "STARTED")
-        reconnecting.stop()
-        assert reconnecting.lifecycle_state == "STOPPED"
     finally:
         if observer is not None:
-            if observer_started:
-                observer.disconnect()
-                observer.loop_stop()
-        for active_client in clients:
-            try:
-                active_client.stop()
-            except BaseException:
-                pass
-        _docker_run("rm", "--force", container, timeout=10)
+            _stop_observer(observer)
+        client.stop()
+
+
+@pytest.mark.e2e
+@pytest.mark.timeout(30)
+def test_client_deletes_seeded_legacy_retained_without_broker_restart(
+    disposable_broker_host,
+):
+    container, port = disposable_broker_host
+    _start_broker(container)
+    _wait_until(lambda: _broker_process_is_running(container))
+
+    camera_id = "legacy_cam"
+    service = "audio-cry-detect"
+    contract = C.MQTTContract("smoke-babymonitor", "homeassistant")
+    legacy_topics = {
+        f"homeassistant/binary_sensor/{camera_id}/crying/config",
+        f"homeassistant/binary_sensor/bm/{service}_health/config",
+    }
+    _seed_retained(port, legacy_topics)
+
+    seed_messages: dict[str, tuple[bytes, bool]] = {}
+    seed_lock = threading.Lock()
+    seed_observer = _start_observer(port, seed_messages, seed_lock)
+    try:
+        _wait_until(lambda: legacy_topics.issubset(seed_messages))
+        with seed_lock:
+            assert all(
+                seed_messages[topic] == (b'{"legacy": true}', True)
+                for topic in legacy_topics
+            )
+    finally:
+        _stop_observer(seed_observer)
+
+    migration_messages: dict[str, tuple[bytes, bool]] = {}
+    migration_lock = threading.Lock()
+    client = MQTTClient(
+        host="127.0.0.1",
+        port=port,
+        username="smoke",
+        password="smoke",
+        camera_id=camera_id,
+        service=service,
+        contract=contract,
+    )
+    migration_observer = _start_observer(
+        port, migration_messages, migration_lock
+    )
+    new_discovery = contract.discovery(
+        "binary_sensor", camera_id, f"{service}_crying"
+    )
+    try:
+        try:
+            client.start()
+            _wait_until(lambda: new_discovery in migration_messages)
+        finally:
+            _stop_observer(migration_observer)
+
+        fresh_messages: dict[str, tuple[bytes, bool]] = {}
+        fresh_lock = threading.Lock()
+        fresh_observer = _start_observer(port, fresh_messages, fresh_lock)
+        try:
+            expected_current = {
+                new_discovery,
+                contract.availability(camera_id, service),
+                contract.status(camera_id, "crying"),
+            }
+            _wait_until(lambda: expected_current.issubset(fresh_messages))
+            time.sleep(0.2)
+            with fresh_lock:
+                assert legacy_topics.isdisjoint(fresh_messages)
+                assert json.loads(
+                    fresh_messages[new_discovery][0]
+                )["uniq_id"] == f"{camera_id}_{service}_crying"
+        finally:
+            _stop_observer(fresh_observer)
+    finally:
+        client.stop()

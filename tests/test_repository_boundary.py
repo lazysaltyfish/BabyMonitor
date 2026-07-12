@@ -73,6 +73,7 @@ def test_audio_container_healthcheck_requires_mqtt_readiness_marker():
     ).read_text()
 
     assert "HEALTHCHECK" in dockerfile
+    assert "--start-period=60s" in dockerfile
     assert "test -f /tmp/babymonitor-mqtt-ready" in dockerfile
     assert 'python -c "import src.main"' not in dockerfile
 
@@ -199,6 +200,9 @@ def test_docs_cover_mqtt_readiness_qos_duplicates_and_legacy_acl_cleanup():
         assert "MQTT readiness" in source
         assert "broker" in source
         assert "unhealthy" in source
+        assert "60 秒启动宽限" in source
+        assert "bm" in source
+        assert "health" in source
     assert "QoS 1" in readme
     assert "可能重复" in readme
     for expected in [
@@ -211,6 +215,8 @@ def test_docs_cover_mqtt_readiness_qos_duplicates_and_legacy_acl_cleanup():
         "旧 crying/health",
         "entity registry",
         "自动化",
+        "不会尝试发布",
+        "一次性",
     ]:
         assert expected in guide
 

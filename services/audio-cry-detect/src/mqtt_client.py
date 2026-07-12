@@ -31,6 +31,14 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
+def clear_mqtt_readiness_marker() -> None:
+    """Remove stale process readiness without making startup/shutdown fail."""
+    try:
+        MQTT_READINESS_PATH.unlink(missing_ok=True)
+    except OSError:
+        log.exception("MQTT readiness marker 删除失败")
+
+
 class MQTTPublishError(RuntimeError):
     """A paho publish request that was not accepted successfully."""
 
@@ -103,10 +111,7 @@ class MQTTClient:
             log.exception("MQTT readiness marker 创建失败")
 
     def _remove_readiness_marker(self) -> None:
-        try:
-            MQTT_READINESS_PATH.unlink(missing_ok=True)
-        except OSError:
-            log.exception("MQTT readiness marker 删除失败")
+        clear_mqtt_readiness_marker()
 
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         with self._lifecycle_lock:
@@ -284,8 +289,6 @@ class MQTTClient:
         }
 
         legacy_topics = [
-            f"homeassistant/binary_sensor/{cam}/crying/config",
-            f"homeassistant/binary_sensor/bm/{service}_health/config",
             self.contract.discovery("binary_sensor", cam, "crying"),
             self.contract.discovery(
                 "binary_sensor", "bm", f"{service}_health"

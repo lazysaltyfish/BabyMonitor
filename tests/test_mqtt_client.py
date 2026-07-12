@@ -280,7 +280,7 @@ def test_discovery_clears_fixed_legacy_topics_before_service_scoped_identity(
     )
 
 
-def test_discovery_clears_fixed_and_custom_prefix_legacy_topics_once(mock_mqtt):
+def test_custom_discovery_prefix_clears_only_custom_legacy_topics(mock_mqtt):
     contract = C.MQTTContract("family/baby", "custom-ha")
     client = make_client(mock_mqtt, contract=contract)
 
@@ -292,11 +292,13 @@ def test_discovery_clears_fixed_and_custom_prefix_legacy_topics_once(mock_mqtt):
         if call.kwargs["payload"] == ""
     ]
     assert [call.args[0] for call in empty_calls] == [
-        "homeassistant/binary_sensor/nursery_cam_01/crying/config",
-        "homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
         "custom-ha/binary_sensor/nursery_cam_01/crying/config",
         "custom-ha/binary_sensor/bm/audio-cry-detect_health/config",
     ]
+    assert not any(
+        call.args[0].startswith("homeassistant/")
+        for call in mock_mqtt.publish.call_args_list
+    )
     assert all(call.kwargs["retain"] is True for call in empty_calls)
 
 
@@ -314,9 +316,7 @@ def test_configured_contract_drives_every_published_topic(mock_mqtt):
         if call.kwargs["payload"]
     )
     assert all(
-        topic.startswith(("homeassistant/", "custom-ha/"))
-        for call, topic in zip(mock_mqtt.publish.call_args_list, topics)
-        if not call.kwargs["payload"]
+        topic.startswith(("family/baby/", "custom-ha/")) for topic in topics
     )
 
 

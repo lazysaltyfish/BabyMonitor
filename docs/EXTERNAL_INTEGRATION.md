@@ -37,18 +37,16 @@ BabyMonitor 只发布业务消息和 retained MQTT Discovery 配置，不消费 
 
 BabyMonitor 启动后会通过 retained Discovery 自动注册哭声、可用性、处理健康、最新置信度和最近推理时间实体。无需实体 YAML；实际实体名称、看板、自动化和通知目标由该 HA 安装自行管理。
 
-crying entity 已迁移到 service-scoped Discovery identity：object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。服务启动时会先发布旧 Discovery topic 的空 retained payload tombstone。已有 HA 安装应核对 entity registry，并检查、更新仍引用旧 crying 实体的 automation。
+crying entity 已迁移到 service-scoped Discovery identity：object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。服务启动时会先在当前 configured Discovery prefix 下发布旧 crying 与 `bm` health topic 的空 retained payload tombstone。已有 HA 安装应核对 entity registry，并检查、更新仍引用旧 crying/health 实体的 automation。
 
-历史版本还使用过固定 `homeassistant` 前缀和错误的 `bm` health node。服务会清理固定历史 topic 以及当前 `<discovery-prefix>` 下的等价 topic。若 BabyMonitor 账户只允许发布自定义 Discovery prefix、无权发布历史 `homeassistant/#`，应临时 ACL 授权，或由 broker 管理员执行以下精确的 empty retained tombstone（替换 `{camera_id}`、`{service}` 和连接参数）：
+历史版本还使用过固定 `homeassistant` 前缀和错误的 `bm` health node。服务只会清理**当前 `<discovery-prefix>`** 下的 legacy crying/health topic，不会尝试发布其他 prefix；因此自定义 prefix 的严格 ACL 不需要为运行时放宽。若从固定 `homeassistant` 迁移到自定义 prefix，由 broker 管理员使用有权限的账户一次性执行以下 exact empty retained tombstone（替换 `{camera_id}`、`{service}` 和连接参数）：
 
 ```bash
 mosquitto_pub <broker-options> -t 'homeassistant/binary_sensor/{camera_id}/crying/config' -n -r -q 1
 mosquitto_pub <broker-options> -t 'homeassistant/binary_sensor/bm/{service}_health/config' -n -r -q 1
-mosquitto_pub <broker-options> -t '<discovery-prefix>/binary_sensor/{camera_id}/crying/config' -n -r -q 1
-mosquitto_pub <broker-options> -t '<discovery-prefix>/binary_sensor/bm/{service}_health/config' -n -r -q 1
 ```
 
-空 payload 加 retained 会删除 broker 保存的旧配置；不要向这些 topic 发布普通空字符串文本或新的 JSON。
+空 payload 加 retained 会删除 broker 保存的旧配置；不要向这些 topic 发布普通空字符串文本或新的 JSON。若运维流程不允许管理员直接执行命令，也可给专用维护账户临时 ACL、执行后立即撤销；不要把跨 prefix 权限长期授予 BabyMonitor 运行账户。
 
 ### 人工 HA 验收清单
 
