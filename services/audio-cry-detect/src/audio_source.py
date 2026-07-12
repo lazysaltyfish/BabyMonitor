@@ -70,7 +70,7 @@ class FFmpegAudioSource:
             proc = None
             try:
                 cmd = self._build_ffmpeg_cmd()
-                log.info("启动 FFmpeg: %s", " ".join(cmd))
+                log.info("启动 FFmpeg")
                 self._on_state("connecting", None)
                 proc = subprocess.Popen(  # noqa: S603 - 命令由配置控制，非外部输入
                     cmd,

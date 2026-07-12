@@ -33,6 +33,15 @@ def test_external_settings_reject_unexpanded_placeholder():
         ExternalSettings.from_env(BASE_ENV | {"MQTT_HOST": "${MQTT_HOST}"})
 
 
+@pytest.mark.parametrize(
+    "key",
+    ["MQTT_CA_CERT", "MQTT_DISCOVERY_PREFIX", "MQTT_TOPIC_PREFIX"],
+)
+def test_external_settings_reject_unexpanded_optional_placeholder(key):
+    with pytest.raises(ConfigError, match=key):
+        ExternalSettings.from_env(BASE_ENV | {key: f"${{{key}}}"})
+
+
 def test_external_settings_parse_tls_and_port():
     settings = ExternalSettings.from_env(
         BASE_ENV

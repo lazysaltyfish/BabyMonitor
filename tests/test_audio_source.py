@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -330,3 +331,24 @@ class TestReconnectStateMachine:
         src.run()  # 应正常返回
         assert src._stop.is_set()
 
+    def test_run_does_not_log_rtsp_credentials(self, monkeypatch, caplog):
+        """启动日志不得泄露 RTSP URL 中的用户名或密码。"""
+        import src.audio_source as audiomod
+
+        rtsp_url = "rtsp://camera-user:camera-secret@cam.local/audio"
+        cfg = AudioSourceConfig(rtsp_url=rtsp_url)
+        src = self._make_source([], [], cfg)
+
+        def fake_popen(*args, **kwargs):
+            src.stop()
+            proc = MagicMock()
+            proc.stdout = io.BytesIO(b"")
+            return proc
+
+        monkeypatch.setattr(audiomod.subprocess, "Popen", fake_popen)
+        with caplog.at_level(logging.INFO, logger=audiomod.log.name):
+            src.run()
+
+        assert rtsp_url not in caplog.text
+        assert "camera-user" not in caplog.text
+        assert "camera-secret" not in caplog.text

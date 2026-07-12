@@ -47,6 +47,20 @@ class ExternalSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "ExternalSettings":
+        for key in (
+            "CAMERA_ID",
+            "CAMERA_AUDIO_RTSP_URL",
+            "MQTT_HOST",
+            "MQTT_PORT",
+            "MQTT_USERNAME",
+            "MQTT_PASSWORD",
+            "MQTT_TLS",
+            "MQTT_CA_CERT",
+            "MQTT_DISCOVERY_PREFIX",
+            "MQTT_TOPIC_PREFIX",
+        ):
+            if "${" in env.get(key, ""):
+                raise ConfigError(f"{key} contains an unresolved placeholder")
         camera_id = _required(env, "CAMERA_ID")
         if not re.fullmatch(r"[a-z0-9_-]+", camera_id):
             raise ConfigError("CAMERA_ID must match [a-z0-9_-]+")

@@ -102,7 +102,7 @@ bash scripts/healthcheck.sh
 | `MQTT_TOPIC_PREFIX` | 否 | 业务 topic 前缀，默认 `babymonitor` |
 | `TZ` | 否 | 容器时区，示例为 `Asia/Tokyo` |
 
-必需外部值缺失、为空或仍含未展开占位符，或者端口、布尔值、camera ID 非法时，服务会在建立模型/网络管道前失败。算法 YAML 中其他未展开字符串不在这项启动验证的保证范围内。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。
+必需外部值缺失或为空、任一受支持外部变量仍含未展开占位符，或者端口、布尔值、camera ID 非法时，服务会在建立模型/网络管道前失败。算法 YAML 中其他未展开字符串不在这项启动验证的保证范围内。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。
 
 ### 私有 CA 挂载
 
