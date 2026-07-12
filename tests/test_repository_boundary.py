@@ -67,3 +67,19 @@ def test_runtime_source_has_no_direct_ha_or_frigate_links():
         "127.0.0.1",
     ]:
         assert forbidden not in source
+
+
+def test_readme_describes_external_infrastructure_boundary():
+    readme = (PROJECT / "README.md").read_text()
+    assert "MQTT Discovery" in readme
+    assert "外部" in readme
+    assert "docker-compose.infra" not in readme
+    assert "init_ha_" not in readme
+
+
+def test_external_guide_does_not_require_ha_token_or_frigate_api():
+    guide = (PROJECT / "docs/EXTERNAL_INTEGRATION.md").read_text().lower()
+    assert "mqtt discovery" in guide
+    assert "hass_token" not in guide
+    assert ":8123/api" not in guide
+    assert ":5000/api" not in guide
