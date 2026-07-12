@@ -6,8 +6,8 @@ OpenVINO 原生推理后端（见 docs/DESIGN.md §5.2.3、§6.2）。
 openvino_inference.OpenVINOInference 的回退逻辑一致）。
 
 环境说明（WSL2 + Intel Iris 核显）：宿主机与容器内 OpenVINO 均可见
-['CPU','GPU']，iGPU 经 OpenCL/Level Zero（/dev/dxg）可用。容器内须挂
-/dev/dxg + /usr/lib/wsl 并设 LD_LIBRARY_PATH=/usr/lib/wsl/lib（见 Dockerfile）。
+['CPU','GPU']，iGPU 经 OpenCL/Level Zero 可用。WSL 专用设备、库挂载和
+LD_LIBRARY_PATH 配置由 optional `docker-compose.wsl-gpu.yml.example` 提供。
 device='GPU' 不可用时仍自动回退 CPU，不阻塞。
 """
 from __future__ import annotations

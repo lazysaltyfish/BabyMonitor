@@ -47,8 +47,10 @@ def test_base_compose_has_no_external_services_or_gpu_mounts():
         assert forbidden not in source
 
 
-def test_base_image_has_no_wsl_gpu_environment():
-    source = (PROJECT / "services/audio-cry-detect/Dockerfile").read_text()
+def test_service_images_have_no_wsl_gpu_environment():
+    source = "\n".join(
+        path.read_text() for path in (PROJECT / "services").rglob("Dockerfile")
+    )
     assert "/usr/lib/wsl" not in source
 
 

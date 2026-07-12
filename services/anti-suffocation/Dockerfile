@@ -1,8 +1,7 @@
 # 防窒息推理微服务镜像（V2，见 docs/DESIGN.md §6）
 # ⚠️ 当前为脚手架：模型就绪后取消注释 + 填充实现。
 #
-# 与 audio-cry-detect 同样的 GPU 容器配置（ubuntu base + Intel graphics repo +
-# LD_LIBRARY_PATH），见 docs/DESIGN.md §9「GPU 容器配置」。
+# 保留未来 V2 所需的 Intel graphics runtime 依赖。
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -41,6 +40,5 @@ COPY services/anti-suffocation/src /app/src
 COPY services/shared /app/shared
 
 ENV PYTHONPATH=/app:/app/shared
-ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib
 
 CMD ["python", "-m", "src.main", "--config", "/app/config.yaml"]
