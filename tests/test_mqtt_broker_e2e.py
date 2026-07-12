@@ -41,12 +41,6 @@ def _docker_preconditions() -> None:
         pytest.skip(f"Docker image {MOSQUITTO_IMAGE} is unavailable")
 
 
-def _unused_loopback_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def _wait_until(predicate, *, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -56,11 +50,57 @@ def _wait_until(predicate, *, timeout: float = 10.0) -> None:
     raise AssertionError("condition was not met before timeout")
 
 
+def _docker_run(*args: str, timeout: float = 15.0) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["docker", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _start_broker(container: str) -> None:
+    result = _docker_run(
+        "exec",
+        container,
+        "/bin/sh",
+        "-c",
+        "/usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf "
+        ">/tmp/mosquitto.log 2>&1 & echo $! >/tmp/mosquitto.pid",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def _stop_broker(container: str) -> None:
+    result = _docker_run(
+        "exec",
+        container,
+        "/bin/sh",
+        "-c",
+        "kill $(cat /tmp/mosquitto.pid)",
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def _broker_process_is_running(container: str) -> bool:
+    result = _docker_run(
+        "exec",
+        container,
+        "/bin/sh",
+        "-c",
+        "pid=$(cat /tmp/mosquitto.pid) && "
+        "test -r /proc/$pid/stat && "
+        "test \"$(cut -d ' ' -f 3 /proc/$pid/stat)\" != Z",
+        timeout=5,
+    )
+    return result.returncode == 0
+
+
 @pytest.mark.e2e
 @pytest.mark.timeout(30)
 def test_client_reconnects_when_disposable_broker_appears(tmp_path):
     _docker_preconditions()
-    port = _unused_loopback_port()
     container = f"babymonitor-mqtt-smoke-{uuid.uuid4().hex}"
     config = tmp_path / "mosquitto.conf"
     config.write_text(
@@ -73,45 +113,36 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
     contract = C.MQTTContract("smoke-babymonitor", "smoke-homeassistant")
     camera_id = "smoke_cam"
     service = "audio-cry-detect"
-    client = MQTTClient(
-        host="127.0.0.1",
-        port=port,
-        username="smoke",
-        password="smoke",
-        camera_id=camera_id,
-        service=service,
-        contract=contract,
-    )
+    clients: list[MQTTClient] = []
     observer = None
     observer_started = False
-    client_stopped = False
     messages: dict[str, tuple[bytes, bool]] = {}
     messages_lock = threading.Lock()
 
     try:
-        # The application client must start before any broker is listening.
-        client.start()
-
-        run = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--detach",
-                "--rm",
-                "--name",
-                container,
-                "--publish",
-                f"127.0.0.1:{port}:1883",
-                "--volume",
-                f"{config}:/mosquitto/config/mosquitto.conf:ro",
-                MOSQUITTO_IMAGE,
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=15,
+        # Docker chooses the host port while only a sleep process is running.
+        # This removes the free-port TOCTOU race and still lets the MQTT client
+        # start before a broker listens.
+        run = _docker_run(
+            "run",
+            "--detach",
+            "--rm",
+            "--name",
+            container,
+            "--publish",
+            "127.0.0.1::1883",
+            "--volume",
+            f"{config}:/mosquitto/config/mosquitto.conf:ro",
+            "--entrypoint",
+            "/bin/sh",
+            MOSQUITTO_IMAGE,
+            "-c",
+            "sleep 300",
         )
         assert run.returncode == 0, run.stderr
+        port_result = _docker_run("port", container, "1883/tcp")
+        assert port_result.returncode == 0, port_result.stderr
+        port = int(port_result.stdout.strip().rsplit(":", 1)[1])
 
         def broker_accepts_connections() -> bool:
             try:
@@ -120,7 +151,68 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
             except OSError:
                 return False
 
+        _start_broker(container)
+        _wait_until(lambda: _broker_process_is_running(container))
         _wait_until(broker_accepts_connections)
+
+        legacy_topics = {
+            "homeassistant/binary_sensor/smoke_cam/crying/config",
+            "homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
+            "smoke-homeassistant/binary_sensor/smoke_cam/crying/config",
+            "smoke-homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
+        }
+        publisher = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id=f"babymonitor-smoke-seed-{uuid.uuid4().hex}",
+        )
+        publisher.connect("127.0.0.1", port, keepalive=10)
+        publisher.loop_start()
+        try:
+            _wait_until(publisher.is_connected)
+            for topic in legacy_topics:
+                info = publisher.publish(
+                    topic,
+                    payload='{"legacy": true}',
+                    qos=C.QOS_AT_LEAST_ONCE,
+                    retain=True,
+                )
+                info.wait_for_publish(timeout=5)
+                assert info.is_published()
+        finally:
+            publisher.disconnect()
+            publisher.loop_stop()
+
+        _stop_broker(container)
+        _wait_until(lambda: not _broker_process_is_running(container))
+
+        pending = MQTTClient(
+            host="127.0.0.1",
+            port=port,
+            username="smoke",
+            password="smoke",
+            camera_id="pending_cam",
+            service=service,
+            contract=contract,
+        )
+        clients.append(pending)
+        pending.start()
+        pending.stop()
+        assert pending.lifecycle_state == "STOPPED"
+
+        client = MQTTClient(
+            host="127.0.0.1",
+            port=port,
+            username="smoke",
+            password="smoke",
+            camera_id=camera_id,
+            service=service,
+            contract=contract,
+        )
+        clients.append(client)
+        client.start()
+        _start_broker(container)
+        _wait_until(lambda: _broker_process_is_running(container))
+        _wait_until(lambda: client.lifecycle_state == "ONLINE")
 
         def on_connect(obs, userdata, flags, reason_code, properties=None):
             assert reason_code == 0
@@ -179,26 +271,40 @@ def test_client_reconnects_when_disposable_broker_appears(tmp_path):
         assert availability == (b"online", True)
         assert state["value"] == "off"
         assert messages[status_topic][1] is True
+        time.sleep(0.2)
+        with messages_lock:
+            assert legacy_topics.isdisjoint(messages)
 
         client.stop()
-        client_stopped = True
         _wait_until(
             lambda: messages.get(availability_topic, (b"", False))[0]
             == b"offline"
         )
+
+        reconnecting = MQTTClient(
+            host="127.0.0.1",
+            port=port,
+            username="smoke",
+            password="smoke",
+            camera_id=camera_id,
+            service=service,
+            contract=contract,
+        )
+        clients.append(reconnecting)
+        reconnecting.start()
+        _wait_until(lambda: reconnecting.lifecycle_state == "ONLINE")
+        _stop_broker(container)
+        _wait_until(lambda: reconnecting.lifecycle_state == "STARTED")
+        reconnecting.stop()
+        assert reconnecting.lifecycle_state == "STOPPED"
     finally:
         if observer is not None:
             if observer_started:
                 observer.disconnect()
                 observer.loop_stop()
-        if not client_stopped:
+        for active_client in clients:
             try:
-                client.stop()
+                active_client.stop()
             except BaseException:
                 pass
-        subprocess.run(
-            ["docker", "rm", "--force", container],
-            check=False,
-            capture_output=True,
-            timeout=10,
-        )
+        _docker_run("rm", "--force", container, timeout=10)

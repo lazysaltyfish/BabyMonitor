@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
@@ -13,6 +16,15 @@ import mqtt_contract as C  # noqa: E402
 
 log = logging.getLogger(__name__)
 STOP_PUBLISH_TIMEOUT_SEC = 5.0
+MQTT_READINESS_PATH = Path("/tmp/babymonitor-mqtt-ready")
+
+
+class LifecycleState(str, Enum):
+    NEW = "NEW"
+    STARTED = "STARTED"
+    ONLINE = "ONLINE"
+    STOPPING = "STOPPING"
+    STOPPED = "STOPPED"
 
 
 def _now_iso() -> str:
@@ -51,9 +63,13 @@ class MQTTClient:
         self.service = service
         self.contract = contract
         self._latest_crying = False
-        self._stopping = False
+        self._lifecycle_lock = threading.RLock()
+        self._lifecycle_state = LifecycleState.NEW
+        self._ever_online = False
+        self._stop_complete = threading.Event()
         self._host = host
         self._port = port
+        self._remove_readiness_marker()
 
         client_id = f"babymonitor-{camera_id}-{service}"
         self._client = mqtt.Client(
@@ -72,18 +88,55 @@ class MQTTClient:
             retain=True,
         )
         self._client.on_connect = self._on_connect
+        self._client.on_connect_fail = self._on_connect_fail
         self._client.on_disconnect = self._on_disconnect
 
+    @property
+    def lifecycle_state(self) -> str:
+        with self._lifecycle_lock:
+            return self._lifecycle_state.value
+
+    def _write_readiness_marker(self) -> None:
+        try:
+            MQTT_READINESS_PATH.write_text("online\n", encoding="utf-8")
+        except OSError:
+            log.exception("MQTT readiness marker 创建失败")
+
+    def _remove_readiness_marker(self) -> None:
+        try:
+            MQTT_READINESS_PATH.unlink(missing_ok=True)
+        except OSError:
+            log.exception("MQTT readiness marker 删除失败")
+
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
-        if reason_code == 0:
-            log.info("MQTT 已连接 %s:%d", self._host, self._port)
+        with self._lifecycle_lock:
+            if self._lifecycle_state in (
+                LifecycleState.NEW,
+                LifecycleState.STOPPING,
+                LifecycleState.STOPPED,
+            ):
+                return
+            if reason_code == 0:
+                log.info("MQTT 已连接")
+                self._lifecycle_state = LifecycleState.STARTED
+            else:
+                self._lifecycle_state = LifecycleState.STARTED
+                self._remove_readiness_marker()
+                log.error("MQTT 连接失败，reason_code=%s", reason_code)
+                return
+
             marked_online = False
             try:
                 self.publish_discovery()
                 self._publish_availability("online")
                 marked_online = True
                 self._publish_crying_state(emit_event=False)
+                self._ever_online = True
+                self._lifecycle_state = LifecycleState.ONLINE
+                self._write_readiness_marker()
             except Exception as error:
+                self._lifecycle_state = LifecycleState.STARTED
+                self._remove_readiness_marker()
                 log.exception("MQTT 上线发布失败")
                 can_rollback = (
                     marked_online
@@ -98,32 +151,83 @@ class MQTTClient:
                         self._publish_availability("offline")
                     except Exception:
                         log.exception("MQTT 上线回滚失败")
-        else:
-            log.error("MQTT 连接失败，reason_code=%s", reason_code)
+
+    def _on_connect_fail(self, client, userdata):
+        with self._lifecycle_lock:
+            if self._lifecycle_state in (
+                LifecycleState.STOPPING,
+                LifecycleState.STOPPED,
+            ):
+                return
+            if self._lifecycle_state is not LifecycleState.NEW:
+                self._lifecycle_state = LifecycleState.STARTED
+            self._remove_readiness_marker()
+        log.warning("MQTT 自动连接失败，等待重试")
 
     def _on_disconnect(self, client, userdata, *args, **kwargs):
-        if self._stopping:
+        with self._lifecycle_lock:
+            stopping = self._lifecycle_state in (
+                LifecycleState.STOPPING,
+                LifecycleState.STOPPED,
+            )
+            if not stopping and self._lifecycle_state is not LifecycleState.NEW:
+                self._lifecycle_state = LifecycleState.STARTED
+            self._remove_readiness_marker()
+        if stopping:
             log.info("MQTT 已主动断开")
         else:
             log.warning("MQTT 断开，将自动重连")
 
     def start(self) -> None:
-        self._stopping = False
-        self._client.connect_async(self._host, self._port, keepalive=60)
-        self._client.loop_start()
+        with self._lifecycle_lock:
+            if self._lifecycle_state in (
+                LifecycleState.STARTED,
+                LifecycleState.ONLINE,
+            ):
+                return
+            if self._lifecycle_state is not LifecycleState.NEW:
+                raise RuntimeError("MQTT client cannot be restarted after stop")
+            self._lifecycle_state = LifecycleState.STARTED
+            self._stop_complete.clear()
+            self._remove_readiness_marker()
+            self._client.connect_async(self._host, self._port, keepalive=60)
+            self._client.loop_start()
 
     def stop(self) -> None:
-        self._stopping = True
+        wait_for_other_stop = False
         failure: BaseException | None = None
+        with self._lifecycle_lock:
+            if self._lifecycle_state is LifecycleState.STOPPED:
+                return
+            if self._lifecycle_state is LifecycleState.STOPPING:
+                wait_for_other_stop = True
+            else:
+                self._lifecycle_state = LifecycleState.STOPPING
+                self._stop_complete.clear()
+                self._remove_readiness_marker()
+                if self._ever_online:
+                    info = None
+                    try:
+                        info = self._publish_availability("offline")
+                        info.wait_for_publish(timeout=STOP_PUBLISH_TIMEOUT_SEC)
+                        if not info.is_published():
+                            raise TimeoutError("MQTT offline publish timed out")
+                    except BaseException as error:
+                        expected_no_connection = (
+                            isinstance(error, MQTTPublishError)
+                            and error.rc == mqtt.MQTT_ERR_NO_CONN
+                        ) or (
+                            info is not None
+                            and info.rc == mqtt.MQTT_ERR_NO_CONN
+                        )
+                        if not expected_no_connection:
+                            failure = error
+
+        if wait_for_other_stop:
+            self._stop_complete.wait()
+            return
+
         try:
-            try:
-                info = self._publish_availability("offline")
-                info.wait_for_publish(timeout=STOP_PUBLISH_TIMEOUT_SEC)
-                if not info.is_published():
-                    raise TimeoutError("MQTT offline publish timed out")
-            except BaseException as error:
-                failure = error
-        finally:
             try:
                 self._client.disconnect()
             except BaseException as error:
@@ -136,6 +240,11 @@ class MQTTClient:
                 log.exception("MQTT 停止清理失败: loop_stop")
                 if failure is None:
                     failure = error
+        finally:
+            with self._lifecycle_lock:
+                self._lifecycle_state = LifecycleState.STOPPED
+                self._remove_readiness_marker()
+                self._stop_complete.set()
         if failure is not None:
             raise failure
 
@@ -174,11 +283,16 @@ class MQTTClient:
             "payload_not_available": "offline",
         }
 
-        self._publish(
+        legacy_topics = [
+            f"homeassistant/binary_sensor/{cam}/crying/config",
+            f"homeassistant/binary_sensor/bm/{service}_health/config",
             self.contract.discovery("binary_sensor", cam, "crying"),
-            payload="",
-            retain=True,
-        )
+            self.contract.discovery(
+                "binary_sensor", "bm", f"{service}_health"
+            ),
+        ]
+        for topic in dict.fromkeys(legacy_topics):
+            self._publish(topic, payload="", retain=True)
         self._publish_one_discovery(
             "binary_sensor",
             cam,
@@ -261,8 +375,16 @@ class MQTTClient:
         )
 
     def publish_crying(self, is_crying: bool, confidence: float | None = None) -> None:
-        self._latest_crying = is_crying
-        self._publish_crying_state(confidence=confidence, emit_event=is_crying)
+        with self._lifecycle_lock:
+            if self._lifecycle_state in (
+                LifecycleState.STOPPING,
+                LifecycleState.STOPPED,
+            ):
+                return
+            self._latest_crying = is_crying
+            self._publish_crying_state(
+                confidence=confidence, emit_event=is_crying
+            )
 
     def _publish_crying_state(
         self,
@@ -300,22 +422,30 @@ class MQTTClient:
         last_inference_at: str | None,
         **metadata,
     ) -> None:
-        health = C.make_payload(self.camera_id, self.service, state, **metadata)
-        health["timestamp"] = _now_iso()
-        self._publish(
-            self.contract.health(self.camera_id, self.service),
-            payload=json.dumps(health),
-            retain=False,
-        )
-        stats = {
-            "camera_id": self.camera_id,
-            "service": self.service,
-            "timestamp": _now_iso(),
-            "latest_confidence": latest_confidence,
-            "last_inference_at": last_inference_at,
-        }
-        self._publish(
-            self.contract.stats(self.camera_id, self.service),
-            payload=json.dumps(stats),
-            retain=False,
-        )
+        with self._lifecycle_lock:
+            if self._lifecycle_state in (
+                LifecycleState.STOPPING,
+                LifecycleState.STOPPED,
+            ):
+                return
+            health = C.make_payload(
+                self.camera_id, self.service, state, **metadata
+            )
+            health["timestamp"] = _now_iso()
+            self._publish(
+                self.contract.health(self.camera_id, self.service),
+                payload=json.dumps(health),
+                retain=False,
+            )
+            stats = {
+                "camera_id": self.camera_id,
+                "service": self.service,
+                "timestamp": _now_iso(),
+                "latest_confidence": latest_confidence,
+                "last_inference_at": last_inference_at,
+            }
+            self._publish(
+                self.contract.stats(self.camera_id, self.service),
+                payload=json.dumps(stats),
+                retain=False,
+            )

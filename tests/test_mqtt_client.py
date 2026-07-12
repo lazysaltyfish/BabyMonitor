@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from unittest.mock import MagicMock
 
 import paho.mqtt.client as mqtt
@@ -24,7 +26,7 @@ def payload_from_call(call):
 
 
 @pytest.fixture
-def mock_mqtt(monkeypatch):
+def mock_mqtt(monkeypatch, tmp_path):
     """只替换网络边界，保留 MQTTClient 的真实发布逻辑。"""
     fake_client = MagicMock()
     factory = MagicMock(return_value=fake_client)
@@ -36,10 +38,14 @@ def mock_mqtt(monkeypatch):
         return info
 
     fake_client.publish.side_effect = successful_publish
+    fake_client.is_connected.return_value = True
 
     import src.mqtt_client as mc
 
     monkeypatch.setattr(mc.mqtt, "Client", factory)
+    monkeypatch.setattr(
+        mc, "MQTT_READINESS_PATH", tmp_path / "mqtt-ready", raising=False
+    )
     fake_client.factory = factory
     fake_client.publish_infos = publish_infos
     return fake_client
@@ -67,6 +73,13 @@ def make_client(
         tls=tls,
         ca_cert=ca_cert,
     )
+
+
+def mark_online(client, mock_mqtt):
+    client.start()
+    client._on_connect(mock_mqtt, None, None, 0)
+    mock_mqtt.publish.reset_mock()
+    mock_mqtt.publish_infos.clear()
 
 
 def test_client_id_is_unique_per_camera_and_service(mock_mqtt):
@@ -98,6 +111,7 @@ def test_tls_uses_system_ca_when_private_ca_is_omitted(mock_mqtt):
 
 def test_successful_connect_publishes_online_discovery_and_initial_off(mock_mqtt):
     client = make_client(mock_mqtt)
+    client.start()
     client._on_connect(client._client, None, None, 0)
 
     calls = client._client.publish.call_args_list
@@ -120,6 +134,7 @@ def test_successful_connect_publishes_online_discovery_and_initial_off(mock_mqtt
 
 def test_failed_connect_does_not_publish(mock_mqtt):
     client = make_client(mock_mqtt)
+    client.start()
     client._on_connect(client._client, None, None, 5)
     mock_mqtt.publish.assert_not_called()
 
@@ -128,6 +143,7 @@ def test_reconnect_republishes_latest_crying_without_duplicate_event(mock_mqtt):
     client = make_client(mock_mqtt)
     client.publish_crying(True, confidence=0.91)
     client._client.publish.reset_mock()
+    client.start()
 
     client._on_connect(client._client, None, None, 0)
 
@@ -237,7 +253,7 @@ def test_discovery_contains_availability_and_diagnostic_entities(mock_mqtt):
     assert all(call.kwargs["retain"] is True for call in calls)
 
 
-def test_discovery_replaces_legacy_crying_identity_with_service_scoped_identity(
+def test_discovery_clears_fixed_legacy_topics_before_service_scoped_identity(
     mock_mqtt,
 ):
     client = make_client(mock_mqtt)
@@ -245,19 +261,43 @@ def test_discovery_replaces_legacy_crying_identity_with_service_scoped_identity(
     client.publish_discovery()
 
     calls = client._client.publish.call_args_list
-    legacy_topic = "homeassistant/binary_sensor/nursery_cam_01/crying/config"
+    legacy_topics = {
+        "homeassistant/binary_sensor/nursery_cam_01/crying/config",
+        "homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
+    }
     new_topic = (
         "homeassistant/binary_sensor/nursery_cam_01/"
         "audio-cry-detect_crying/config"
     )
-    legacy = next(call for call in calls if call.args[0] == legacy_topic)
+    legacy = [call for call in calls if call.args[0] in legacy_topics]
     current = next(call for call in calls if call.args[0] == new_topic)
-    assert legacy.kwargs["payload"] == ""
-    assert legacy.kwargs["retain"] is True
-    assert calls.index(legacy) < calls.index(current)
+    assert {call.args[0] for call in legacy} == legacy_topics
+    assert all(call.kwargs["payload"] == "" for call in legacy)
+    assert all(call.kwargs["retain"] is True for call in legacy)
+    assert all(calls.index(call) < calls.index(current) for call in legacy)
     assert payload_from_call(current)["uniq_id"] == (
         "nursery_cam_01_audio-cry-detect_crying"
     )
+
+
+def test_discovery_clears_fixed_and_custom_prefix_legacy_topics_once(mock_mqtt):
+    contract = C.MQTTContract("family/baby", "custom-ha")
+    client = make_client(mock_mqtt, contract=contract)
+
+    client.publish_discovery()
+
+    empty_calls = [
+        call
+        for call in mock_mqtt.publish.call_args_list
+        if call.kwargs["payload"] == ""
+    ]
+    assert [call.args[0] for call in empty_calls] == [
+        "homeassistant/binary_sensor/nursery_cam_01/crying/config",
+        "homeassistant/binary_sensor/bm/audio-cry-detect_health/config",
+        "custom-ha/binary_sensor/nursery_cam_01/crying/config",
+        "custom-ha/binary_sensor/bm/audio-cry-detect_health/config",
+    ]
+    assert all(call.kwargs["retain"] is True for call in empty_calls)
 
 
 def test_configured_contract_drives_every_published_topic(mock_mqtt):
@@ -269,7 +309,14 @@ def test_configured_contract_drives_every_published_topic(mock_mqtt):
 
     topics = [call.args[0] for call in mock_mqtt.publish.call_args_list]
     assert all(
-        topic.startswith(("family/baby/", "custom-ha/")) for topic in topics
+        topic.startswith(("family/baby/", "custom-ha/"))
+        for call, topic in zip(mock_mqtt.publish.call_args_list, topics)
+        if call.kwargs["payload"]
+    )
+    assert all(
+        topic.startswith(("homeassistant/", "custom-ha/"))
+        for call, topic in zip(mock_mqtt.publish.call_args_list, topics)
+        if not call.kwargs["payload"]
     )
 
 
@@ -283,8 +330,167 @@ def test_start_queues_async_connect_and_starts_network_loop(mock_mqtt):
     mock_mqtt.loop_start.assert_called_once_with()
 
 
+def test_async_start_without_broker_stops_cleanly_and_idempotently(mock_mqtt):
+    client = make_client(mock_mqtt)
+
+    assert client.lifecycle_state == "NEW"
+    client.start()
+    assert client.lifecycle_state == "STARTED"
+
+    client.stop()
+    client.stop()
+
+    assert client.lifecycle_state == "STOPPED"
+    mock_mqtt.publish.assert_not_called()
+    mock_mqtt.disconnect.assert_called_once_with()
+    mock_mqtt.loop_stop.assert_called_once_with()
+
+
+def test_connect_fail_warning_is_bounded_and_contains_no_connection_details(
+    mock_mqtt, caplog
+):
+    client = make_client(mock_mqtt)
+    client.start()
+
+    with caplog.at_level(logging.WARNING, logger="src.mqtt_client"):
+        client._on_connect_fail(mock_mqtt, None)
+        client._on_connect_fail(mock_mqtt, None)
+
+    assert caplog.text.count("MQTT 自动连接失败，等待重试") == 2
+    assert "mosquitto" not in caplog.text
+    assert "1883" not in caplog.text
+    assert "u" not in caplog.messages[-1]
+    assert "p" not in caplog.messages[-1]
+    assert len(caplog.messages[-1]) < 80
+
+
+def test_readiness_marker_io_errors_are_logged_without_breaking_lifecycle(
+    mock_mqtt, monkeypatch, caplog
+):
+    import src.mqtt_client as mc
+
+    marker = MagicMock()
+    marker.unlink.side_effect = OSError("unlink denied")
+    marker.write_text.side_effect = OSError("write denied")
+    monkeypatch.setattr(mc, "MQTT_READINESS_PATH", marker)
+
+    with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
+        client = make_client(mock_mqtt)
+        client.start()
+        client._on_connect(mock_mqtt, None, None, 0)
+        client.stop()
+
+    assert client.lifecycle_state == "STOPPED"
+    assert "readiness marker 创建失败" in caplog.text
+    assert "readiness marker 删除失败" in caplog.text
+
+
+def test_connect_callback_after_stop_never_publishes(mock_mqtt):
+    client = make_client(mock_mqtt)
+    client.start()
+    client.stop()
+    mock_mqtt.publish.reset_mock()
+
+    client._on_connect(mock_mqtt, None, None, 0)
+
+    mock_mqtt.publish.assert_not_called()
+
+
+def test_business_publish_after_stop_never_reopens_output(mock_mqtt):
+    client = make_client(mock_mqtt)
+    client.start()
+    client.stop()
+    mock_mqtt.publish.reset_mock()
+
+    client.publish_crying(True, confidence=0.9)
+    client.publish_health(
+        "healthy", latest_confidence=0.9, last_inference_at=None
+    )
+
+    mock_mqtt.publish.assert_not_called()
+
+
+def test_readiness_marker_tracks_complete_online_disconnect_recovery_and_stop(
+    mock_mqtt,
+):
+    import src.mqtt_client as mc
+
+    client = make_client(mock_mqtt)
+    client.start()
+    assert not mc.MQTT_READINESS_PATH.exists()
+
+    client._on_connect(mock_mqtt, None, None, 0)
+    assert client.lifecycle_state == "ONLINE"
+    assert mc.MQTT_READINESS_PATH.is_file()
+
+    client._on_disconnect(mock_mqtt, None, None, 1, None)
+    assert client.lifecycle_state == "STARTED"
+    assert not mc.MQTT_READINESS_PATH.exists()
+
+    client._on_connect(mock_mqtt, None, None, 0)
+    assert mc.MQTT_READINESS_PATH.is_file()
+    client.stop()
+    assert client.lifecycle_state == "STOPPED"
+    assert not mc.MQTT_READINESS_PATH.exists()
+
+
+def test_stop_serializes_with_connect_sequence_and_finishes_offline(mock_mqtt):
+    first_publish_started = threading.Event()
+    release_connect = threading.Event()
+    publish_infos = []
+
+    def blocking_publish(*args, **kwargs):
+        if not first_publish_started.is_set():
+            first_publish_started.set()
+            assert release_connect.wait(2)
+        info = make_publish_info()
+        publish_infos.append(info)
+        return info
+
+    mock_mqtt.publish.side_effect = blocking_publish
+    client = make_client(mock_mqtt)
+    client.start()
+    connect_thread = threading.Thread(
+        target=client._on_connect,
+        args=(mock_mqtt, None, None, 0),
+    )
+    stop_thread = threading.Thread(target=client.stop)
+
+    connect_thread.start()
+    assert first_publish_started.wait(1)
+    stop_thread.start()
+    time.sleep(0.05)
+    stop_waited_for_connect = stop_thread.is_alive()
+    release_connect.set()
+    connect_thread.join(2)
+    stop_thread.join(2)
+
+    assert stop_waited_for_connect
+    assert not connect_thread.is_alive()
+    assert not stop_thread.is_alive()
+    calls = mock_mqtt.publish.call_args_list
+    availability = [
+        call.kwargs["payload"]
+        for call in calls
+        if "/availability/" in call.args[0]
+    ]
+    assert availability == ["online", "offline"]
+    offline_index = next(
+        index
+        for index, call in enumerate(calls)
+        if call.kwargs["payload"] == "offline"
+    )
+    assert not any(
+        call.kwargs["payload"] == "online"
+        or call.args[0].endswith("/status/crying")
+        for call in calls[offline_index + 1 :]
+    )
+    assert client.lifecycle_state == "STOPPED"
+
+
 def test_stop_publishes_offline_disconnects_and_stops_loop(mock_mqtt):
     client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
     client.stop()
 
     offline = mock_mqtt.publish.call_args_list[0]
@@ -309,6 +515,7 @@ def test_non_success_publish_rc_is_raised(mock_mqtt):
 
 def test_stop_waits_for_offline_publish_with_a_timeout(mock_mqtt):
     client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
 
     client.stop()
 
@@ -319,8 +526,9 @@ def test_stop_waits_for_offline_publish_with_a_timeout(mock_mqtt):
 
 
 def test_stop_cleans_up_when_publish_raises(mock_mqtt):
-    mock_mqtt.publish.side_effect = RuntimeError("publish exploded")
     client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
+    mock_mqtt.publish.side_effect = RuntimeError("publish exploded")
 
     with pytest.raises(RuntimeError, match="publish exploded"):
         client.stop()
@@ -329,25 +537,39 @@ def test_stop_cleans_up_when_publish_raises(mock_mqtt):
     mock_mqtt.loop_stop.assert_called_once_with()
 
 
-def test_stop_cleans_up_when_publish_rc_fails(mock_mqtt):
-    failed = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
-    mock_mqtt.publish.side_effect = None
-    mock_mqtt.publish.return_value = failed
+def test_stop_does_not_hide_unrelated_publish_error_when_disconnected(mock_mqtt):
     client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
+    mock_mqtt.is_connected.return_value = False
+    mock_mqtt.publish.side_effect = RuntimeError("unexpected serializer failure")
 
-    with pytest.raises(RuntimeError, match="MQTT publish failed"):
+    with pytest.raises(RuntimeError, match="serializer"):
         client.stop()
 
     mock_mqtt.disconnect.assert_called_once_with()
     mock_mqtt.loop_stop.assert_called_once_with()
 
 
+def test_stop_treats_no_connection_as_expected_shutdown(mock_mqtt):
+    client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
+    failed = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
+    mock_mqtt.publish.side_effect = None
+    mock_mqtt.publish.return_value = failed
+
+    client.stop()
+
+    mock_mqtt.disconnect.assert_called_once_with()
+    mock_mqtt.loop_stop.assert_called_once_with()
+
+
 def test_stop_cleans_up_when_wait_for_publish_raises(mock_mqtt):
+    client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
     info = make_publish_info()
     info.wait_for_publish.side_effect = RuntimeError("ack failed")
     mock_mqtt.publish.side_effect = None
     mock_mqtt.publish.return_value = info
-    client = make_client(mock_mqtt)
 
     with pytest.raises(RuntimeError, match="ack failed"):
         client.stop()
@@ -357,10 +579,11 @@ def test_stop_cleans_up_when_wait_for_publish_raises(mock_mqtt):
 
 
 def test_stop_reports_bounded_publish_timeout_and_cleans_up(mock_mqtt):
+    client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
     info = make_publish_info(published=False)
     mock_mqtt.publish.side_effect = None
     mock_mqtt.publish.return_value = info
-    client = make_client(mock_mqtt)
 
     with pytest.raises(TimeoutError, match="offline"):
         client.stop()
@@ -382,18 +605,19 @@ def test_stop_stops_loop_when_disconnect_raises(mock_mqtt):
 def test_stop_preserves_publish_failure_when_cleanup_also_fails(
     mock_mqtt, caplog
 ):
-    failed = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
+    client = make_client(mock_mqtt)
+    mark_online(client, mock_mqtt)
+    failed = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     mock_mqtt.publish.side_effect = None
     mock_mqtt.publish.return_value = failed
     mock_mqtt.disconnect.side_effect = RuntimeError("disconnect failed")
     mock_mqtt.loop_stop.side_effect = RuntimeError("loop stop failed")
-    client = make_client(mock_mqtt)
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         with pytest.raises(RuntimeError, match="MQTT publish failed") as raised:
             client.stop()
 
-    assert getattr(raised.value, "rc", None) == mqtt.MQTT_ERR_NO_CONN
+    assert getattr(raised.value, "rc", None) == mqtt.MQTT_ERR_QUEUE_SIZE
     assert caplog.text.count("MQTT 停止清理失败") == 2
 
 
@@ -415,6 +639,7 @@ def test_connect_logs_discovery_publish_failure_without_marking_online(
     mock_mqtt.publish.side_effect = None
     mock_mqtt.publish.return_value = failed
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)
@@ -429,16 +654,17 @@ def test_connect_logs_discovery_publish_failure_without_marking_online(
 def test_connect_logs_availability_failure_without_publishing_state(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(6)]
+    successful_discovery = [make_publish_info() for _ in range(7)]
     failed_availability = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
     mock_mqtt.publish.side_effect = [*successful_discovery, failed_availability]
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)
 
     topics = [call.args[0] for call in mock_mqtt.publish.call_args_list]
-    assert len(topics) == 7
+    assert len(topics) == 8
     assert topics[-1].endswith("/availability/audio-cry-detect")
     assert not any(topic.endswith("/status/crying") for topic in topics)
     assert "MQTT 上线发布失败" in caplog.text
@@ -447,7 +673,7 @@ def test_connect_logs_availability_failure_without_publishing_state(
 def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(6)]
+    successful_discovery = [make_publish_info() for _ in range(7)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
     mock_mqtt.is_connected.return_value = True
@@ -457,12 +683,13 @@ def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
         failed_state,
     ]
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)
 
     calls = mock_mqtt.publish.call_args_list
-    assert len(calls) == 8
+    assert len(calls) == 9
     assert calls[-1].args[0].endswith("/status/crying")
     availability_payloads = [
         call.kwargs["payload"]
@@ -476,7 +703,7 @@ def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
 def test_connect_does_not_rollback_non_connection_error_when_disconnected(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(6)]
+    successful_discovery = [make_publish_info() for _ in range(7)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     mock_mqtt.is_connected.return_value = False
@@ -486,12 +713,13 @@ def test_connect_does_not_rollback_non_connection_error_when_disconnected(
         failed_state,
     ]
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)
 
     calls = mock_mqtt.publish.call_args_list
-    assert len(calls) == 8
+    assert len(calls) == 9
     assert calls[-1].args[0].endswith("/status/crying")
     assert "MQTT 上线发布失败" in caplog.text
 
@@ -499,7 +727,7 @@ def test_connect_does_not_rollback_non_connection_error_when_disconnected(
 def test_connect_rolls_back_non_connection_error_while_still_connected(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(6)]
+    successful_discovery = [make_publish_info() for _ in range(7)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     offline = make_publish_info()
@@ -511,6 +739,7 @@ def test_connect_rolls_back_non_connection_error_while_still_connected(
         offline,
     ]
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)
@@ -526,7 +755,7 @@ def test_connect_rolls_back_non_connection_error_while_still_connected(
 def test_connect_logs_rollback_failure_without_hiding_state_failure(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(6)]
+    successful_discovery = [make_publish_info() for _ in range(7)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     failed_rollback = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
@@ -538,6 +767,7 @@ def test_connect_logs_rollback_failure_without_hiding_state_failure(
         failed_rollback,
     ]
     client = make_client(mock_mqtt)
+    client.start()
 
     with caplog.at_level(logging.ERROR, logger="src.mqtt_client"):
         client._on_connect(client._client, None, None, 0)

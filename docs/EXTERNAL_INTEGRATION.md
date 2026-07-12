@@ -39,6 +39,17 @@ BabyMonitor 启动后会通过 retained Discovery 自动注册哭声、可用性
 
 crying entity 已迁移到 service-scoped Discovery identity：object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。服务启动时会先发布旧 Discovery topic 的空 retained payload tombstone。已有 HA 安装应核对 entity registry，并检查、更新仍引用旧 crying 实体的 automation。
 
+历史版本还使用过固定 `homeassistant` 前缀和错误的 `bm` health node。服务会清理固定历史 topic 以及当前 `<discovery-prefix>` 下的等价 topic。若 BabyMonitor 账户只允许发布自定义 Discovery prefix、无权发布历史 `homeassistant/#`，应临时 ACL 授权，或由 broker 管理员执行以下精确的 empty retained tombstone（替换 `{camera_id}`、`{service}` 和连接参数）：
+
+```bash
+mosquitto_pub <broker-options> -t 'homeassistant/binary_sensor/{camera_id}/crying/config' -n -r -q 1
+mosquitto_pub <broker-options> -t 'homeassistant/binary_sensor/bm/{service}_health/config' -n -r -q 1
+mosquitto_pub <broker-options> -t '<discovery-prefix>/binary_sensor/{camera_id}/crying/config' -n -r -q 1
+mosquitto_pub <broker-options> -t '<discovery-prefix>/binary_sensor/bm/{service}_health/config' -n -r -q 1
+```
+
+空 payload 加 retained 会删除 broker 保存的旧配置；不要向这些 topic 发布普通空字符串文本或新的 JSON。
+
 ### 人工 HA 验收清单
 
 本次仓库验证**不连接真实 Home Assistant**；以下项目必须由操作者在自己的 HA 环境中人工确认：
@@ -47,7 +58,7 @@ crying entity 已迁移到 service-scoped Discovery identity：object 为 `{serv
 - 异常终止服务进程后，broker 发布 LWT `offline`，依赖 availability 的实体显示 `unavailable`；
 - 在 availability 仍在线但 health reports 停止的场景中，health entity 在 60 秒 expiry 后显示 `unavailable`；
 - 重启服务后，Discovery、`online` availability 与 retained 当前 crying state 恢复，实体重新可用；
-- 从旧 crying Discovery identity 升级时，核对 entity registry 以及引用旧实体的自动化。
+- 从旧 crying/health Discovery identity 升级时，核对旧 crying/health 的 entity registry 记录以及引用旧实体的自动化。
 
 ## 3. Frigate：独立配置摄像头
 

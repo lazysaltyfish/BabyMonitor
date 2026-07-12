@@ -169,6 +169,8 @@ MQTT 连接成功后按以下顺序执行：
 
 客户端 ID 由 camera 与 service 派生。连接失败由 MQTT 客户端自动退避重连；Discovery 或上线状态发布失败会记录错误，且不得错误宣称业务状态已上线。
 
+MQTT 客户端生命周期为 `NEW → STARTED → ONLINE → STOPPING → STOPPED`。完整 connect 序列与 stop 串行；进入 `STOPPING` 后 callback 不再发布。只有 Discovery、`online` availability 与当前 state 全部成功排队后才创建 `/tmp/babymonitor-mqtt-ready`，disconnect、connect failure 和 stop 都删除它。容器 `HEALTHCHECK` 以该文件表达 **MQTT readiness**；broker 持续不可达时进程继续自动重连，但 container health 为 `unhealthy`。
+
 ## 5. Availability、health 与故障语义
 
 availability 回答“MQTT 客户端进程是否仍连接”，health 回答“摄像头音频与推理是否正常工作”。两者不可合并。

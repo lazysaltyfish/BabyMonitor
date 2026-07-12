@@ -42,11 +42,11 @@ uv run --extra dev pytest --cov
 | 健康聚合 | `test_health.py` | 流状态、推理 stale、诊断数据和恢复 |
 | 主程序装配 | `test_main_wiring.py` | 环境设置注入、健康发布、signal/集中清理和无本地基础设施默认值 |
 | mel frontend | `test_mel_frontend.py` | 输出形状、padding、dtype、确定性与 Qualcomm 语义校准 |
-| MQTT 客户端 | `test_mqtt_client.py` | LWT、Discovery、availability、state/event、health/stats、重连、TLS 与失败清理 |
-| MQTT broker smoke | `test_mqtt_broker_e2e.py` | disposable Mosquitto 后启动重连、fresh observer retained 状态和 graceful offline；Docker/image 不可用时明确 skip |
+| MQTT 客户端 | `test_mqtt_client.py` | 线程安全 lifecycle、LWT、readiness marker、legacy Discovery 清理、availability、state/event、health/stats、重连、TLS 与幂等失败清理 |
+| MQTT broker smoke | `test_mqtt_broker_e2e.py` | Docker 随机 host port、disposable Mosquitto 后启动重连、旧 retained 删除、fresh observer 当前状态、connect/reconnect stop 和 graceful offline；Docker/image 不可用时明确 skip |
 | MQTT 契约 | `test_mqtt_contract.py` | 可配置 topic、payload、QoS 约定和 service ID |
 | 模型工具 | `test_model_tooling.py` | 官方 YAMNet class map URL 与包逗号 `display_name` 解析 |
-| 仓库边界 | `test_repository_boundary.py` | 不携带外部基础设施资产、无运行时直连、CPU 基础 Compose 和文档边界 |
+| 仓库边界 | `test_repository_boundary.py` | 不携带外部基础设施资产、无运行时直连、CPU 基础 Compose、MQTT readiness HEALTHCHECK 和文档边界 |
 | crying 平滑 | `test_smoothing.py` | 连续帧进入、持续低值退出和阈值边界 |
 | YAMNet 适配 | `test_yamnet_inference.py` | 类别解析、置信度聚合和 PCM 归一化 |
 | 真实音频管道 | `test_e2e_cry_detection.py` | fixture 格式，以及依赖就绪时的 wav → mel → OpenVINO → probability |

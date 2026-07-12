@@ -33,6 +33,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
 log = logging.getLogger("audio-cry-detect")
+HEALTH_THREAD_JOIN_TIMEOUT_SEC = 5.0
 
 
 def main() -> int:
@@ -137,20 +138,43 @@ def main() -> int:
         stop.set()
         sys.exit(0)
 
+    health_thread = threading.Thread(target=health_loop, daemon=True)
+    health_thread_started = False
     try:
         mqtt_cli.start()
-        threading.Thread(target=health_loop, daemon=True).start()
+        health_thread.start()
+        health_thread_started = True
         signal.signal(signal.SIGINT, handle_sig)
         signal.signal(signal.SIGTERM, handle_sig)
 
         # 阻塞主线程：SystemExit 可打断 FFmpeg stdout read。
         audio_src.run()
     finally:
+        active_exception = sys.exc_info()[0] is not None
+        cleanup_failure: BaseException | None = None
         stop.set()
         try:
+            if health_thread_started:
+                health_thread.join(timeout=HEALTH_THREAD_JOIN_TIMEOUT_SEC)
+                if health_thread.is_alive():
+                    log.warning("健康状态线程未在关闭期限内退出")
+        except BaseException as error:
+            cleanup_failure = error
+            log.exception("健康状态线程关闭失败")
+        try:
             audio_src.stop()
-        finally:
+        except BaseException as error:
+            if cleanup_failure is None:
+                cleanup_failure = error
+            log.exception("音频源关闭失败")
+        try:
             mqtt_cli.stop()
+        except BaseException as error:
+            if cleanup_failure is None:
+                cleanup_failure = error
+            log.exception("MQTT 客户端关闭失败")
+        if cleanup_failure is not None and not active_exception:
+            raise cleanup_failure
     return 0
 
 

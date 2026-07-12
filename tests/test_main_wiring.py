@@ -52,6 +52,8 @@ def _run_main_with_fakes(monkeypatch, *, on_run=None):
     )
     mqtt = MagicMock()
     audio = MagicMock()
+    health_thread = MagicMock()
+    health_thread.is_alive.return_value = False
     handlers = {}
     events = []
 
@@ -74,7 +76,9 @@ def _run_main_with_fakes(monkeypatch, *, on_run=None):
         main_module, "FFmpegAudioSource", lambda *args, **kwargs: audio
     )
     monkeypatch.setattr(main_module.threading, "Event", FakeEvent)
-    monkeypatch.setattr(main_module.threading, "Thread", MagicMock())
+    monkeypatch.setattr(
+        main_module.threading, "Thread", MagicMock(return_value=health_thread)
+    )
     monkeypatch.setattr(
         main_module.signal,
         "signal",
@@ -84,7 +88,7 @@ def _run_main_with_fakes(monkeypatch, *, on_run=None):
     if on_run is not None:
         audio.run.side_effect = lambda: on_run(handlers, events)
 
-    return mqtt, audio, events
+    return mqtt, audio, health_thread, events
 
 
 def test_main_uses_external_settings_and_has_no_local_infrastructure_defaults():
@@ -116,11 +120,22 @@ def test_health_loop_publishes_inference_diagnostics_every_15_seconds():
 
 
 def test_main_stops_health_audio_and_mqtt_after_audio_source_returns(monkeypatch):
-    mqtt, audio, events = _run_main_with_fakes(monkeypatch)
+    mqtt, audio, health_thread, events = _run_main_with_fakes(monkeypatch)
+    health_thread.join.side_effect = lambda **kwargs: events.append("health_join")
+    audio.stop.side_effect = lambda: events.append("audio_stop")
+    mqtt.stop.side_effect = lambda: events.append("mqtt_stop")
 
     assert main_module.main() == 0
 
-    assert events == ["health_stop"]
+    assert events == [
+        "health_stop",
+        "health_join",
+        "audio_stop",
+        "mqtt_stop",
+    ]
+    health_thread.join.assert_called_once()
+    timeout = health_thread.join.call_args.kwargs["timeout"]
+    assert 0 < timeout <= 10
     audio.stop.assert_called_once_with()
     mqtt.stop.assert_called_once_with()
 
@@ -129,9 +144,10 @@ def test_signal_exits_before_centralized_cleanup(monkeypatch):
     def on_run(handlers, events):
         handlers[main_module.signal.SIGTERM](main_module.signal.SIGTERM, None)
 
-    mqtt, audio, events = _run_main_with_fakes(
+    mqtt, audio, health_thread, events = _run_main_with_fakes(
         monkeypatch, on_run=on_run
     )
+    health_thread.join.side_effect = lambda **kwargs: events.append("health_join")
     audio.stop.side_effect = lambda: events.append("audio_stop")
     mqtt.stop.side_effect = lambda: events.append("mqtt_stop")
 
@@ -148,8 +164,27 @@ def test_signal_exits_before_centralized_cleanup(monkeypatch):
         "health_stop",
         "exit",
         "health_stop",
+        "health_join",
         "audio_stop",
         "mqtt_stop",
     ]
+    audio.stop.assert_called_once_with()
+    mqtt.stop.assert_called_once_with()
+
+
+def test_signal_system_exit_is_not_replaced_by_mqtt_cleanup_failure(monkeypatch):
+    def on_run(handlers, events):
+        handlers[main_module.signal.SIGTERM](main_module.signal.SIGTERM, None)
+
+    mqtt, audio, health_thread, events = _run_main_with_fakes(
+        monkeypatch, on_run=on_run
+    )
+    mqtt.stop.side_effect = RuntimeError("offline unavailable")
+
+    with pytest.raises(SystemExit) as raised:
+        main_module.main()
+
+    assert raised.value.code == 0
+    health_thread.join.assert_called_once()
     audio.stop.assert_called_once_with()
     mqtt.stop.assert_called_once_with()

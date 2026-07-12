@@ -60,8 +60,8 @@ ENV PYTHONPATH=/app:/app/shared
 ENV OMP_NUM_THREADS=1
 ENV OPENVINO_CPU_THREADS_NUM=1
 
-# 健康检查：python 进程能执行
+# 健康检查：完整 MQTT 上线序列成功后由客户端创建 readiness marker。
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD python -c "import src.main" || exit 1
+    CMD test -f /tmp/babymonitor-mqtt-ready || exit 1
 
 CMD ["python", "-m", "src.main", "--config", "/app/config.yaml"]

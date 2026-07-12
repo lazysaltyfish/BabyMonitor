@@ -67,6 +67,16 @@ def test_service_images_have_no_wsl_gpu_environment():
     assert "/usr/lib/wsl" not in source
 
 
+def test_audio_container_healthcheck_requires_mqtt_readiness_marker():
+    dockerfile = (
+        PROJECT / "services/audio-cry-detect/Dockerfile"
+    ).read_text()
+
+    assert "HEALTHCHECK" in dockerfile
+    assert "test -f /tmp/babymonitor-mqtt-ready" in dockerfile
+    assert 'python -c "import src.main"' not in dockerfile
+
+
 def test_runtime_source_has_no_direct_ha_or_frigate_links():
     source = "\n".join(
         path.read_text() for path in (PROJECT / "services").rglob("*.py")
@@ -176,6 +186,31 @@ def test_docs_explain_env_file_override_and_manual_ha_acceptance_boundary():
         "重启",
         "恢复",
         "不连接真实 Home Assistant",
+    ]:
+        assert expected in guide
+
+
+def test_docs_cover_mqtt_readiness_qos_duplicates_and_legacy_acl_cleanup():
+    readme = (PROJECT / "README.md").read_text()
+    design = (PROJECT / "docs/DESIGN.md").read_text()
+    guide = (PROJECT / "docs/EXTERNAL_INTEGRATION.md").read_text()
+
+    for source in (readme, design):
+        assert "MQTT readiness" in source
+        assert "broker" in source
+        assert "unhealthy" in source
+    assert "QoS 1" in readme
+    assert "可能重复" in readme
+    for expected in [
+        "临时 ACL",
+        "管理员",
+        "mosquitto_pub",
+        "homeassistant/binary_sensor/{camera_id}/crying/config",
+        "homeassistant/binary_sensor/bm/{service}_health/config",
+        "-n -r -q 1",
+        "旧 crying/health",
+        "entity registry",
+        "自动化",
     ]:
         assert expected in guide
 

@@ -92,6 +92,8 @@ bash scripts/healthcheck.sh
 
 `healthcheck.sh` 只检查 BabyMonitor 自有容器，不监控外部 broker、HA、Frigate 或其宿主机。
 
+容器 `HEALTHCHECK` 检查 `/tmp/babymonitor-mqtt-ready`，因此 container health 表示 **MQTT readiness**：只有完整发布 Discovery、`online` availability 和当前 crying state 后才会 healthy。broker 始终不可达时，进程会继续自动重连，但容器保持 `unhealthy`；这不等同于音频/推理 health entity。
+
 ## 环境变量
 
 `.env.example` 是外部连接的唯一部署契约：
@@ -159,7 +161,7 @@ docker compose -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example up -d
 - crying Discovery object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。升级时服务先向旧 `{camera_id}/crying/config` 发布空 retained payload 作为 tombstone，再发布新身份；已有 HA 安装应核对 entity registry，并更新引用旧实体的自动化。
 - crying 状态为 retained，哭声进入事件为 non-retained。
 - health 与 stats 每 15 秒发布且不 retained。推理停止但 health loop 仍运行时会持续发布 `degraded`；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变 unavailable。
-- 重连会重发 Discovery、availability 与当前内存状态，不生成重复哭声事件。
+- 重连会重发 Discovery、availability 与当前内存状态，不主动生成新的哭声 event；但 MQTT QoS 1 是 at-least-once，连接中断等情况下消息仍可能重复，消费方应按业务需要去重。
 
 完整 topic、payload 与实体映射见 [技术设计](docs/DESIGN.md)。通知目标、看板和自动化是每个 HA 安装自己的配置，本项目不提供固定实体或通知服务名。
 
