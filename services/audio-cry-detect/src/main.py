@@ -15,7 +15,6 @@ import logging
 import signal
 import sys
 import threading
-import time
 from pathlib import Path
 
 # 让 services/shared 可被导入
@@ -77,8 +76,6 @@ def main() -> int:
         tls=external.mqtt_tls,
         ca_cert=external.mqtt_ca_cert,
     )
-    mqtt_cli.start()
-
     # 安全免责声明：启动日志强提示（见 docs/DESIGN.md 的「安全免责声明」）
     log.warning("========================================")
     log.warning("⚠️  本系统不是医疗器械，不能替代医用监护仪。")
@@ -135,21 +132,25 @@ def main() -> int:
             except Exception:
                 log.exception("健康状态发布失败")
 
-    threading.Thread(target=health_loop, daemon=True).start()
-
     def handle_sig(signum, frame):
         log.info("收到信号 %s，退出中...", signum)
         stop.set()
-        audio_src.stop()
-        time.sleep(1)
-        mqtt_cli.stop()
         sys.exit(0)
 
-    signal.signal(signal.SIGINT, handle_sig)
-    signal.signal(signal.SIGTERM, handle_sig)
+    try:
+        mqtt_cli.start()
+        threading.Thread(target=health_loop, daemon=True).start()
+        signal.signal(signal.SIGINT, handle_sig)
+        signal.signal(signal.SIGTERM, handle_sig)
 
-    # 阻塞主线程：跑音频源
-    audio_src.run()
+        # 阻塞主线程：SystemExit 可打断 FFmpeg stdout read。
+        audio_src.run()
+    finally:
+        stop.set()
+        try:
+            audio_src.stop()
+        finally:
+            mqtt_cli.stop()
     return 0
 
 

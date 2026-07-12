@@ -34,6 +34,7 @@ frigate_media/
 models/yamnet/*.onnx
 models/yamnet/*.tflite
 models/yamnet/*.txt
+models/yamnet/yamnet_class_map.csv
 !models/yamnet/.gitkeep
 models/suffocation_openvino/*.bin
 models/suffocation_openvino/*.xml

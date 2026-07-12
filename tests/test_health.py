@@ -70,6 +70,10 @@ class TestHealthEvaluation:
 
 
 def test_mark_inference_records_confidence_and_wall_time(monkeypatch):
+    monotonic = iter([20.0, 25.0])
+    monkeypatch.setattr(
+        health_module.time, "monotonic", lambda: next(monotonic)
+    )
     monkeypatch.setattr(health_module.time, "time", lambda: 1000.0)
     monitor = HealthMonitor(inference_stale_sec=10)
     monitor.set_stream_state("healthy")
@@ -78,5 +82,6 @@ def test_mark_inference_records_confidence_and_wall_time(monkeypatch):
     state, detail = monitor.evaluate()
 
     assert state == "healthy"
+    assert detail["inference_stale"] is False
     assert detail["latest_confidence"] == 0.83
-    assert detail["last_inference_at"].startswith("1970-01-01T00:16:40")
+    assert detail["last_inference_at"] == "1970-01-01T00:16:40.000+00:00"

@@ -1,8 +1,90 @@
-"""Service entrypoint wiring boundary tests."""
+"""Service entrypoint wiring and lifecycle boundary tests."""
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+import src.main as main_module
 
 
 MAIN_SOURCE = Path("services/audio-cry-detect/src/main.py")
+
+
+def _run_main_with_fakes(monkeypatch, *, on_run=None):
+    cfg = {
+        "model": {
+            "onnx_path": "/model.onnx",
+            "labels_path": "/labels.txt",
+            "cry_classes": ["Crying"],
+        },
+        "smoothing": {
+            "window_sec": 3,
+            "threshold_on": 0.8,
+            "threshold_off": 0.5,
+            "min_consecutive_frames": 2,
+        },
+        "health": {
+            "inference_stale_sec": 10,
+            "reconnect_initial_sec": 1,
+            "reconnect_max_sec": 5,
+            "watchdog_failures": 3,
+        },
+        "audio": {
+            "sample_rate": 16000,
+            "channels": 1,
+            "chunk_seconds": 0.96,
+            "hop_seconds": 0.48,
+        },
+        "camera": {"ffmpeg": {"extra_input_args": []}},
+    }
+    external = SimpleNamespace(
+        mqtt_topic_prefix="baby",
+        mqtt_discovery_prefix="ha",
+        mqtt_host="broker.example",
+        mqtt_port=1883,
+        mqtt_username="user",
+        mqtt_password="secret",
+        camera_id="nursery",
+        camera_audio_rtsp_url="rtsp://camera/audio",
+        mqtt_tls=False,
+        mqtt_ca_cert=None,
+    )
+    mqtt = MagicMock()
+    audio = MagicMock()
+    handlers = {}
+    events = []
+
+    class FakeEvent:
+        def set(self):
+            events.append("health_stop")
+
+        def wait(self, timeout):
+            return True
+
+    monkeypatch.setattr(main_module, "load_config", lambda path: cfg)
+    monkeypatch.setattr(
+        main_module.ExternalSettings, "from_env", lambda: external
+    )
+    monkeypatch.setattr(main_module, "YAMNetInference", MagicMock())
+    monkeypatch.setattr(main_module, "CrySmoothing", MagicMock())
+    monkeypatch.setattr(main_module, "HealthMonitor", MagicMock())
+    monkeypatch.setattr(main_module, "MQTTClient", lambda **kwargs: mqtt)
+    monkeypatch.setattr(
+        main_module, "FFmpegAudioSource", lambda *args, **kwargs: audio
+    )
+    monkeypatch.setattr(main_module.threading, "Event", FakeEvent)
+    monkeypatch.setattr(main_module.threading, "Thread", MagicMock())
+    monkeypatch.setattr(
+        main_module.signal,
+        "signal",
+        lambda signum, handler: handlers.setdefault(signum, handler),
+    )
+    monkeypatch.setattr(main_module.sys, "argv", ["main", "--config", "test"])
+    if on_run is not None:
+        audio.run.side_effect = lambda: on_run(handlers, events)
+
+    return mqtt, audio, events
 
 
 def test_main_uses_external_settings_and_has_no_local_infrastructure_defaults():
@@ -31,3 +113,43 @@ def test_health_loop_publishes_inference_diagnostics_every_15_seconds():
     assert "latest_confidence=latest_confidence" in source
     assert "last_inference_at=last_inference_at" in source
     assert "publish_state" not in source
+
+
+def test_main_stops_health_audio_and_mqtt_after_audio_source_returns(monkeypatch):
+    mqtt, audio, events = _run_main_with_fakes(monkeypatch)
+
+    assert main_module.main() == 0
+
+    assert events == ["health_stop"]
+    audio.stop.assert_called_once_with()
+    mqtt.stop.assert_called_once_with()
+
+
+def test_signal_exits_before_centralized_cleanup(monkeypatch):
+    def on_run(handlers, events):
+        handlers[main_module.signal.SIGTERM](main_module.signal.SIGTERM, None)
+
+    mqtt, audio, events = _run_main_with_fakes(
+        monkeypatch, on_run=on_run
+    )
+    audio.stop.side_effect = lambda: events.append("audio_stop")
+    mqtt.stop.side_effect = lambda: events.append("mqtt_stop")
+
+    def exit_after_recording(code):
+        events.append("exit")
+        raise SystemExit(code)
+
+    monkeypatch.setattr(main_module.sys, "exit", exit_after_recording)
+
+    with pytest.raises(SystemExit, match="0"):
+        main_module.main()
+
+    assert events == [
+        "health_stop",
+        "exit",
+        "health_stop",
+        "audio_stop",
+        "mqtt_stop",
+    ]
+    audio.stop.assert_called_once_with()
+    mqtt.stop.assert_called_once_with()

@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -45,6 +46,18 @@ def test_base_compose_has_no_external_services_or_gpu_mounts():
         "/dev/dri",
     ]:
         assert forbidden not in source
+
+
+def test_base_compose_env_file_defaults_to_dotenv_but_can_be_overridden():
+    source = (PROJECT / "docker-compose.yml").read_text()
+
+    assert "env_file: ${BABYMONITOR_ENV_FILE:-.env}" in source
+
+
+def test_downloaded_yamnet_class_map_is_ignored():
+    ignore = (PROJECT / ".gitignore").read_text()
+
+    assert "models/yamnet/yamnet_class_map.csv" in ignore
 
 
 def test_service_images_have_no_wsl_gpu_environment():
@@ -141,11 +154,38 @@ def test_docs_explain_private_ca_mount_and_actual_unique_ids():
         assert "基础 Compose 不会自动挂载" in source
     assert "必需外部值" in readme
     assert "必需外部值" in design
-    assert "{camera_id}_crying" in design
+    assert "{service}_crying" in design
+    assert "{camera_id}_{service}_crying" in design
     assert "{camera_id}_{service}_{entity_key}" in design
-    assert "多摄像头或多服务不会互相覆盖" not in design
-    assert "crying ID 不含 service" in design
-    assert "同一 camera_id" in design
+    assert "legacy" in design.lower()
+    assert "空 retained payload" in design
+
+
+def test_docs_explain_env_file_override_and_manual_ha_acceptance_boundary():
+    readme = (PROJECT / "README.md").read_text()
+    guide = (PROJECT / "docs/EXTERNAL_INTEGRATION.md").read_text()
+
+    assert "BABYMONITOR_ENV_FILE=.env.example" in readme
+    assert "env_file" in readme
+    for expected in [
+        "自动出现",
+        "LWT",
+        "offline",
+        "unavailable",
+        "60 秒",
+        "重启",
+        "恢复",
+        "不连接真实 Home Assistant",
+    ]:
+        assert expected in guide
+
+
+def test_test_readme_describes_capabilities_without_test_count_snapshots():
+    test_readme = (PROJECT / "tests/README.md").read_text()
+
+    assert "不维护容易过期" in test_readme
+    assert "本次文档更新时" not in test_readme
+    assert re.search(r"\d+\s*(?:tests|个测试|项测试)", test_readme) is None
 
 
 def test_current_docs_and_source_have_no_stale_design_section_references():

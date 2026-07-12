@@ -42,7 +42,7 @@ BabyMonitor 只拥有摄像头输入、分析逻辑、MQTT 契约、Discovery �
    cp .env.example .env
    ```
 
-   `.env` 至少需要有效的 `CAMERA_ID`、`CAMERA_AUDIO_RTSP_URL`、`MQTT_HOST`、`MQTT_USERNAME` 和 `MQTT_PASSWORD`。不要提交包含凭据的 `.env`。
+   `.env` 至少需要有效的 `CAMERA_ID`、`CAMERA_AUDIO_RTSP_URL`、`MQTT_HOST`、`MQTT_USERNAME` 和 `MQTT_PASSWORD`。不要提交包含凭据的 `.env`。Compose 的 `env_file` 默认读取 `.env`；自动验证可用 `BABYMONITOR_ENV_FILE` 显式选择其他文件，不需要创建或读取 ignored `.env`。
 
 2. 获取 YAMNet 模型与标签。先把兼容的 Qualcomm `YamNet.onnx` 放到约定路径，再从 TensorFlow 官方 class map 生成一行一个 `display_name` 的标签文件：
 
@@ -73,6 +73,14 @@ BabyMonitor 只拥有摄像头输入、分析逻辑、MQTT 契约、Discovery �
    ```
 
 4. 在 Home Assistant 中确认同一 MQTT 设备下自动出现哭声、服务可用性、处理健康、最新置信度和最近推理时间实体。它们来自 MQTT Discovery，无需手写实体 YAML；实际 `entity_id` 由 HA 决定，项目不假定固定名称。
+
+仅渲染并验证 Compose（不启动服务、不连接真实 broker/HA）时，可以直接使用仓库示例环境文件：
+
+```bash
+BABYMONITOR_ENV_FILE=.env.example docker compose -f docker-compose.yml config -q
+BABYMONITOR_ENV_FILE=.env.example docker compose \
+  -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example config -q
+```
 
 查看服务状态：
 
@@ -148,6 +156,7 @@ docker compose -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example up -d
 ## MQTT 行为摘要
 
 - Discovery 与 availability 为 retained；availability 使用 LWT 区分进程在线/离线。
+- crying Discovery object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。升级时服务先向旧 `{camera_id}/crying/config` 发布空 retained payload 作为 tombstone，再发布新身份；已有 HA 安装应核对 entity registry，并更新引用旧实体的自动化。
 - crying 状态为 retained，哭声进入事件为 non-retained。
 - health 与 stats 每 15 秒发布且不 retained。推理停止但 health loop 仍运行时会持续发布 `degraded`；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变 unavailable。
 - 重连会重发 Discovery、availability 与当前内存状态，不生成重复哭声事件。

@@ -7,7 +7,7 @@ services:
       dockerfile: services/audio-cry-detect/Dockerfile
     container_name: babymonitor-audio-cry-detect
     restart: unless-stopped
-    env_file: .env
+    env_file: ${BABYMONITOR_ENV_FILE:-.env}
     network_mode: host
     volumes:
       - ./models/yamnet:/models/yamnet:ro

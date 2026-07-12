@@ -201,7 +201,7 @@ def test_discovery_uses_availability_and_health_expiry(mock_mqtt):
     configs = [
         payload_from_call(call)
         for call in client._client.publish.call_args_list
-        if call.args[0].endswith("/config")
+        if call.args[0].endswith("/config") and call.kwargs["payload"]
     ]
     assert len(configs) == 5
     health = next(cfg for cfg in configs if cfg.get("uniq_id", "").endswith("_health"))
@@ -217,8 +217,12 @@ def test_discovery_contains_availability_and_diagnostic_entities(mock_mqtt):
     client.publish_discovery()
 
     calls = client._client.publish.call_args_list
-    configs = {payload_from_call(call)["uniq_id"]: payload_from_call(call) for call in calls}
-    crying = configs["nursery_cam_01_crying"]
+    configs = {
+        payload_from_call(call)["uniq_id"]: payload_from_call(call)
+        for call in calls
+        if call.kwargs["payload"]
+    }
+    crying = configs["nursery_cam_01_audio-cry-detect_crying"]
     availability = configs["nursery_cam_01_audio-cry-detect_availability"]
     confidence = configs["nursery_cam_01_audio-cry-detect_confidence"]
     last_inference = configs["nursery_cam_01_audio-cry-detect_last_inference"]
@@ -231,6 +235,29 @@ def test_discovery_contains_availability_and_diagnostic_entities(mock_mqtt):
         assert diagnostic["entity_category"] == "diagnostic"
         assert diagnostic["availability_topic"] == availability_topic
     assert all(call.kwargs["retain"] is True for call in calls)
+
+
+def test_discovery_replaces_legacy_crying_identity_with_service_scoped_identity(
+    mock_mqtt,
+):
+    client = make_client(mock_mqtt)
+
+    client.publish_discovery()
+
+    calls = client._client.publish.call_args_list
+    legacy_topic = "homeassistant/binary_sensor/nursery_cam_01/crying/config"
+    new_topic = (
+        "homeassistant/binary_sensor/nursery_cam_01/"
+        "audio-cry-detect_crying/config"
+    )
+    legacy = next(call for call in calls if call.args[0] == legacy_topic)
+    current = next(call for call in calls if call.args[0] == new_topic)
+    assert legacy.kwargs["payload"] == ""
+    assert legacy.kwargs["retain"] is True
+    assert calls.index(legacy) < calls.index(current)
+    assert payload_from_call(current)["uniq_id"] == (
+        "nursery_cam_01_audio-cry-detect_crying"
+    )
 
 
 def test_configured_contract_drives_every_published_topic(mock_mqtt):
@@ -246,10 +273,13 @@ def test_configured_contract_drives_every_published_topic(mock_mqtt):
     )
 
 
-def test_start_connects_and_starts_network_loop(mock_mqtt):
+def test_start_queues_async_connect_and_starts_network_loop(mock_mqtt):
     client = make_client(mock_mqtt)
     client.start()
-    mock_mqtt.connect.assert_called_once_with("mosquitto", 1883, keepalive=60)
+    mock_mqtt.connect_async.assert_called_once_with(
+        "mosquitto", 1883, keepalive=60
+    )
+    mock_mqtt.connect.assert_not_called()
     mock_mqtt.loop_start.assert_called_once_with()
 
 
@@ -399,7 +429,7 @@ def test_connect_logs_discovery_publish_failure_without_marking_online(
 def test_connect_logs_availability_failure_without_publishing_state(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(5)]
+    successful_discovery = [make_publish_info() for _ in range(6)]
     failed_availability = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
     mock_mqtt.publish.side_effect = [*successful_discovery, failed_availability]
     client = make_client(mock_mqtt)
@@ -408,7 +438,7 @@ def test_connect_logs_availability_failure_without_publishing_state(
         client._on_connect(client._client, None, None, 0)
 
     topics = [call.args[0] for call in mock_mqtt.publish.call_args_list]
-    assert len(topics) == 6
+    assert len(topics) == 7
     assert topics[-1].endswith("/availability/audio-cry-detect")
     assert not any(topic.endswith("/status/crying") for topic in topics)
     assert "MQTT 上线发布失败" in caplog.text
@@ -417,7 +447,7 @@ def test_connect_logs_availability_failure_without_publishing_state(
 def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(5)]
+    successful_discovery = [make_publish_info() for _ in range(6)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_NO_CONN)
     mock_mqtt.is_connected.return_value = True
@@ -432,7 +462,7 @@ def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
         client._on_connect(client._client, None, None, 0)
 
     calls = mock_mqtt.publish.call_args_list
-    assert len(calls) == 7
+    assert len(calls) == 8
     assert calls[-1].args[0].endswith("/status/crying")
     availability_payloads = [
         call.kwargs["payload"]
@@ -446,7 +476,7 @@ def test_connect_does_not_queue_offline_rollback_after_state_loses_connection(
 def test_connect_does_not_rollback_non_connection_error_when_disconnected(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(5)]
+    successful_discovery = [make_publish_info() for _ in range(6)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     mock_mqtt.is_connected.return_value = False
@@ -461,7 +491,7 @@ def test_connect_does_not_rollback_non_connection_error_when_disconnected(
         client._on_connect(client._client, None, None, 0)
 
     calls = mock_mqtt.publish.call_args_list
-    assert len(calls) == 7
+    assert len(calls) == 8
     assert calls[-1].args[0].endswith("/status/crying")
     assert "MQTT 上线发布失败" in caplog.text
 
@@ -469,7 +499,7 @@ def test_connect_does_not_rollback_non_connection_error_when_disconnected(
 def test_connect_rolls_back_non_connection_error_while_still_connected(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(5)]
+    successful_discovery = [make_publish_info() for _ in range(6)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     offline = make_publish_info()
@@ -496,7 +526,7 @@ def test_connect_rolls_back_non_connection_error_while_still_connected(
 def test_connect_logs_rollback_failure_without_hiding_state_failure(
     mock_mqtt, caplog
 ):
-    successful_discovery = [make_publish_info() for _ in range(5)]
+    successful_discovery = [make_publish_info() for _ in range(6)]
     online = make_publish_info()
     failed_state = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)
     failed_rollback = make_publish_info(rc=mqtt.MQTT_ERR_QUEUE_SIZE)

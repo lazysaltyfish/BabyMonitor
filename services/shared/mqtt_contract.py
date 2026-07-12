@@ -42,61 +42,12 @@ class MQTTContract:
         return f"{self.discovery_prefix}/{component}/{node}/{entity}/config"
 
 
-_DEFAULT_CONTRACT = MQTTContract()
-
-# 顶层 topic 前缀（兼容旧调用方，Task 3 迁移后移除）
-TOPIC_PREFIX = _DEFAULT_CONTRACT.topic_prefix
-
 # QoS 约定
 QOS_AT_LEAST_ONCE = 1
-QOS_EXACTLY_ONCE = 2
-
-
-def topic_status(camera_id: str, key: str) -> str:
-    """状态 topic（RETAIN）。key: baby_in_bed / pose / crying / suffocation。"""
-    return _DEFAULT_CONTRACT.status(camera_id, key)
-
-
-def topic_event(camera_id: str, key: str) -> str:
-    """事件 topic（NO retain）。"""
-    return _DEFAULT_CONTRACT.event(camera_id, key)
-
-
-def topic_alarm(camera_id: str, key: str) -> str:
-    """报警 topic（RETAIN）。key: suffocation 等。"""
-    return _DEFAULT_CONTRACT.alarm(camera_id, key)
-
-
-def topic_health(camera_id: str, service: str) -> str:
-    """心跳/健康 topic（NO retain，每 15s 一条）。"""
-    return _DEFAULT_CONTRACT.health(camera_id, service)
-
-
-def topic_stats(camera_id: str, service: str) -> str:
-    """遥测 topic（可选，CPU/帧率/延迟）。"""
-    return _DEFAULT_CONTRACT.stats(camera_id, service)
-
-
-def topic_watchdog() -> str:
-    """系统级看门狗告警 topic（RETAIN）。"""
-    return f"{_DEFAULT_CONTRACT.topic_prefix}/system/alarm/watchdog"
-
-
-# HA MQTT Discovery topic 构造
-def discovery_topic(component: str, camera_id: str, entity: str) -> str:
-    """如 homeassistant/binary_sensor/nursery_cam_01/crying/config。"""
-    return _DEFAULT_CONTRACT.discovery(component, camera_id, entity)
-
-
-# 心跳间隔与看门狗阈值（与 docs/DESIGN.md 的「Availability、health 与故障语义」对齐）
-HEARTBEAT_INTERVAL_SEC = 15
-WATCHDOG_TIMEOUT_SEC = 60  # HA 端：3 次心跳未到即告警
 
 
 # 服务标识
 SERVICE_AUDIO_CRY = "audio-cry-detect"
-SERVICE_ANTI_SUFFOCATION = "anti-suffocation"
-SERVICE_FRIGATE = "frigate"
 
 
 # 通用 payload 构造

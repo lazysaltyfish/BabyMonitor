@@ -147,19 +147,21 @@ Discovery topic 形状为：
 
 | `component` / `entity_key` | 数据来源 | HA 语义 |
 |---|---|---|
-| `binary_sensor` / `crying` | `status/crying` | 哭声业务状态，带服务 availability |
+| `binary_sensor` / `{service}_crying` | `status/crying` | 哭声业务状态，带服务 availability |
 | `binary_sensor` / `{service}_availability` | `availability/{service}` | 连接诊断 |
 | `sensor` / `{service}_health` | `health/{service}` | 处理健康诊断，60 秒无消息后过期 |
 | `sensor` / `{service}_confidence` | `stats/{service}` | 最近置信度诊断 |
 | `sensor` / `{service}_last_inference` | `stats/{service}` | 最近推理时间诊断 |
 
-Discovery 的实际 `uniq_id` 有两种形状：crying 使用 `{camera_id}_crying`，其余四个诊断实体使用 `{camera_id}_{service}_{entity_key}`。不同 `camera_id` 的实体不会覆盖；诊断实体还能区分同一 camera_id 下的不同 service。crying ID 不含 service，当前只有音频服务发布它；未来若另一服务为同一摄像头发布 crying，必须显式处理该 ID 契约，不能假定 service 自动隔离。HA 最终分配的 `entity_id` 属于外部安装，文档和运行时都不依赖它。
+crying 的 Discovery object 为 `{service}_crying`，`uniq_id` 为 `{camera_id}_{service}_crying`；其余四个诊断实体使用 `{camera_id}_{service}_{entity_key}`。因此同一 camera 下的不同服务不会争用 crying Discovery identity。HA 最终分配的 `entity_id` 属于外部安装，文档和运行时都不依赖它。
+
+这是从 legacy object `crying` / unique ID `{camera_id}_crying` 的身份迁移。每次启动或重连时，服务先向 legacy Discovery topic 发布空 retained payload 作为 tombstone，再发布新的 service-scoped 配置。升级已有 HA 安装后，操作者必须核对 entity registry，并检查自动化是否仍引用旧实体身份。
 
 ### 4.3 连接与重连顺序
 
 MQTT 连接成功后按以下顺序执行：
 
-1. 发布五个 retained Discovery 配置；
+1. 清理 legacy crying Discovery retained 配置，再发布五个 retained Discovery 配置；
 2. 发布 retained `online` availability；
 3. 发布 retained 当前 crying 状态。首次进程启动时当前值为 `off`，避免实体长期 `unknown`；重连时保留进程内最新值；
 4. 正常推理过程中只在平滑状态翻转时更新业务状态，进入 crying 时额外发 non-retained event；

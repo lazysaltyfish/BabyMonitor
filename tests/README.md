@@ -6,7 +6,7 @@
 uv run --extra dev pytest --collect-only -q
 ```
 
-本次文档更新时该命令实际收集 **167 tests**。以后新增、参数化或删除测试时，应重新运行 collection；不要手工沿用这个快照判断覆盖完整性。
+新增、参数化或删除测试后应重新运行 collection；不要用文档快照判断覆盖完整性。
 
 ## 运行
 
@@ -20,8 +20,11 @@ uv run --extra dev pytest -v
 # 不运行带 e2e marker 的测试
 uv run --extra dev pytest -m "not e2e" -q
 
-# 只运行 e2e 文件
+# 只运行真实音频模型 e2e
 uv run --extra dev pytest tests/test_e2e_cry_detection.py -v
+
+# 只运行 disposable MQTT broker smoke
+uv run --extra dev pytest tests/test_mqtt_broker_e2e.py -v
 
 # 覆盖率
 uv run --extra dev pytest --cov
@@ -37,9 +40,10 @@ uv run --extra dev pytest --cov
 | 算法 YAML | `test_config.py` | 环境占位展开和本地算法配置边界 |
 | 外部环境 | `test_external_config.py` | 必需值、默认值、TLS、端口、prefix 与 camera ID 验证 |
 | 健康聚合 | `test_health.py` | 流状态、推理 stale、诊断数据和恢复 |
-| 主程序装配 | `test_main_wiring.py` | 环境设置注入、健康发布和无本地基础设施默认值 |
+| 主程序装配 | `test_main_wiring.py` | 环境设置注入、健康发布、signal/集中清理和无本地基础设施默认值 |
 | mel frontend | `test_mel_frontend.py` | 输出形状、padding、dtype、确定性与 Qualcomm 语义校准 |
 | MQTT 客户端 | `test_mqtt_client.py` | LWT、Discovery、availability、state/event、health/stats、重连、TLS 与失败清理 |
+| MQTT broker smoke | `test_mqtt_broker_e2e.py` | disposable Mosquitto 后启动重连、fresh observer retained 状态和 graceful offline；Docker/image 不可用时明确 skip |
 | MQTT 契约 | `test_mqtt_contract.py` | 可配置 topic、payload、QoS 约定和 service ID |
 | 模型工具 | `test_model_tooling.py` | 官方 YAMNet class map URL 与包逗号 `display_name` 解析 |
 | 仓库边界 | `test_repository_boundary.py` | 不携带外部基础设施资产、无运行时直连、CPU 基础 Compose 和文档边界 |
@@ -49,15 +53,15 @@ uv run --extra dev pytest --cov
 
 ## e2e 的真实边界
 
-`test_e2e_cry_detection.py` 当前有 6 个带 `e2e` marker 的测试：
+`test_e2e_cry_detection.py` 的测试按能力分为：
 
 - `test_wav_is_valid_cry_audio` 只检查仓库中的 WAV fixture 格式与能量，不需要模型；
-- 其余 5 个通过 `yamnet_model` fixture 加载真实 YAMNet ONNX、标签文件和 OpenVINO；任一依赖缺失时会明确 skip；
+- 模型管道测试通过 `yamnet_model` fixture 加载真实 YAMNet ONNX、标签文件和 OpenVINO；任一依赖缺失时会明确 skip；
 - 依赖齐全时，它们验证合法概率、确定性、静音与信号差异、整段滑窗运行以及真实哭声峰值。
 
-这组测试的端到端范围止于 **WAV → mel → 本地模型推理 → 置信度**。它不启动摄像头 RTSP、Docker、真实 broker、HA 或 Frigate，也不验证消息跨网络送达、HA 实体创建、自动化或通知。仓库目前没有这些外部系统的项目内 e2e，测试文档不得把它们描述为已覆盖。
+这组测试的端到端范围止于 **WAV → mel → 本地模型推理 → 置信度**。它不启动摄像头 RTSP、Docker、真实 broker、HA 或 Frigate，也不验证消息跨网络送达、HA 实体创建、自动化或通知。disposable broker smoke 只启动临时 Mosquitto 容器，不连接用户 MQTT、HA 或其他真实基础设施。仓库没有 HA 实体创建、自动化或通知的自动 e2e，测试文档不得把它们描述为已覆盖。
 
-模型权重不入库。要运行依赖模型的 5 个测试，需要：
+模型权重不入库。要运行依赖模型的管道测试，需要：
 
 - `models/yamnet/yamnet.onnx`
 - `models/yamnet/yamnet_labels.txt`

@@ -109,7 +109,7 @@ class MQTTClient:
 
     def start(self) -> None:
         self._stopping = False
-        self._client.connect(self._host, self._port, keepalive=60)
+        self._client.connect_async(self._host, self._port, keepalive=60)
         self._client.loop_start()
 
     def stop(self) -> None:
@@ -174,13 +174,18 @@ class MQTTClient:
             "payload_not_available": "offline",
         }
 
+        self._publish(
+            self.contract.discovery("binary_sensor", cam, "crying"),
+            payload="",
+            retain=True,
+        )
         self._publish_one_discovery(
             "binary_sensor",
             cam,
-            "crying",
+            f"{service}_crying",
             {
                 "name": "crying",
-                "uniq_id": f"{cam}_crying",
+                "uniq_id": f"{cam}_{service}_crying",
                 "state_topic": self.contract.status(cam, "crying"),
                 "value_template": "{{ 'ON' if value_json.value == 'on' else 'OFF' }}",
                 "device_class": "sound",
