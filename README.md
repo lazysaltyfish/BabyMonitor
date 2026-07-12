@@ -108,8 +108,8 @@ bash scripts/healthcheck.sh
 | `MQTT_PASSWORD` | 是 | 发布账户密码 |
 | `MQTT_TLS` | 否 | 是否启用 TLS，默认 `false` |
 | `MQTT_CA_CERT` | 条件必需 | 私有 CA 场景下、容器内可读的证书路径 |
-| `MQTT_DISCOVERY_PREFIX` | 否 | HA Discovery 前缀，默认 `homeassistant` |
-| `MQTT_TOPIC_PREFIX` | 否 | 业务 topic 前缀，默认 `babymonitor` |
+| `MQTT_DISCOVERY_PREFIX` | 否 | HA Discovery 前缀，默认 `homeassistant`；不得包含 MQTT wildcard `+`、`#` 或 NUL |
+| `MQTT_TOPIC_PREFIX` | 否 | 业务 topic 前缀，默认 `babymonitor`；不得包含 MQTT wildcard `+`、`#` 或 NUL |
 | `TZ` | 否 | 容器时区，示例为 `Asia/Tokyo` |
 
 必需外部值缺失或为空、任一受支持外部变量仍含未展开占位符，或者端口、布尔值、camera ID 非法时，服务会在建立模型/网络管道前失败。算法 YAML 中其他未展开字符串不在这项启动验证的保证范围内。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。

@@ -76,6 +76,12 @@ class ExternalSettings:
         topic_prefix = env.get("MQTT_TOPIC_PREFIX", "babymonitor").strip(" /")
         if not discovery_prefix or not topic_prefix:
             raise ConfigError("MQTT prefixes must not be empty")
+        for key, prefix in (
+            ("MQTT_DISCOVERY_PREFIX", discovery_prefix),
+            ("MQTT_TOPIC_PREFIX", topic_prefix),
+        ):
+            if any(forbidden in prefix for forbidden in ("+", "#", "\x00")):
+                raise ConfigError(f"{key} must not contain +, #, or NUL")
         return cls(
             camera_id=camera_id,
             camera_audio_rtsp_url=_required(env, "CAMERA_AUDIO_RTSP_URL"),

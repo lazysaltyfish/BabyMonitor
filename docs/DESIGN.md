@@ -85,8 +85,8 @@ Frigate 可独立消费同一摄像头流，但不在这条链路中，也不与
 | `MQTT_PASSWORD` | 是 | 无 | 发布账户密码，不得记录到日志 |
 | `MQTT_TLS` | 否 | `false` | 接受标准真假布尔写法 |
 | `MQTT_CA_CERT` | 条件必需 | 空 | 私有 CA 场景中容器内可读的证书路径；空值使用系统信任库 |
-| `MQTT_DISCOVERY_PREFIX` | 否 | `homeassistant` | Discovery topic 前缀，移除首尾斜线后不得为空 |
-| `MQTT_TOPIC_PREFIX` | 否 | `babymonitor` | 业务 topic 前缀，移除首尾斜线后不得为空 |
+| `MQTT_DISCOVERY_PREFIX` | 否 | `homeassistant` | Discovery topic 前缀，移除首尾斜线后不得为空，且不得含 MQTT wildcard `+`、`#` 或 NUL |
+| `MQTT_TOPIC_PREFIX` | 否 | `babymonitor` | 业务 topic 前缀，移除首尾斜线后不得为空，且不得含 MQTT wildcard `+`、`#` 或 NUL |
 | `TZ` | 否 | `Asia/Tokyo` | 容器日志时区 |
 
 服务在装载模型和连接外部系统前解析外部值。必需外部值缺失或为空、任一受支持外部变量仍含未展开占位符，以及非法端口、非法布尔值或不安全的 `CAMERA_ID`，会使启动失败，并只报告变量名与验证原因。算法 YAML 的递归替换会保留未定义占位符；这项启动验证只保证拒绝外部环境契约中的未展开字符串。

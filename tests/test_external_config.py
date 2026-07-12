@@ -42,6 +42,20 @@ def test_external_settings_reject_unexpanded_optional_placeholder(key):
         ExternalSettings.from_env(BASE_ENV | {key: f"${{{key}}}"})
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("MQTT_DISCOVERY_PREFIX", "homeassistant/#"),
+        ("MQTT_TOPIC_PREFIX", "babymonitor/+"),
+        ("MQTT_DISCOVERY_PREFIX", "homeassistant\x00invalid"),
+        ("MQTT_TOPIC_PREFIX", "babymonitor\x00invalid"),
+    ],
+)
+def test_external_settings_reject_invalid_mqtt_topic_prefix(key, value):
+    with pytest.raises(ConfigError, match=key):
+        ExternalSettings.from_env(BASE_ENV | {key: value})
+
+
 def test_external_settings_parse_tls_and_port():
     settings = ExternalSettings.from_env(
         BASE_ENV
