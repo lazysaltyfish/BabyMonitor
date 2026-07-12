@@ -1,9 +1,9 @@
-# 音频哭声检测微服务镜像（见 docs/DESIGN.md §5.2）
+# 音频哭声检测微服务镜像（见 docs/DESIGN.md 的「当前音频管道与限制」）
 # 构建上下文须为项目根目录（为复用 services/shared，见 compose 中 build.context 注释）。
 #
 # 基础镜像用 ubuntu:22.04 而非 python:3.11-slim（Debian）—— Intel compute-runtime
 # (intel-opencl-icd / NEO) 只在 Intel graphics repo 的 Ubuntu 构建里提供，Debian 无此包。
-# 见 docs/DESIGN.md §9「GPU 容器配置」。
+# 见 README.md 的「CPU 与可选 WSL GPU」。
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -54,16 +54,14 @@ COPY services/audio-cry-detect/src /app/src
 COPY services/shared /app/shared
 
 ENV PYTHONPATH=/app:/app/shared
-# 关键：NEO 的 libigdrcl.so 需 dlopen WSL 提供的 libdxcore.so（/usr/lib/wsl/lib 由 compose 挂载）
-ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib
 # 限制推理线程数：OpenVINO/onnxruntime 默认起 核数 个线程做并行，且 spin-wait，
 # 导致 idle 时仍占满 CPU（实测 16 核机器 idle ~160%）。YAMNet 模型极小（推理 1ms），
 # 单线程足够且更快（无线程同步开销）。
 ENV OMP_NUM_THREADS=1
 ENV OPENVINO_CPU_THREADS_NUM=1
 
-# 健康检查：python 进程能执行
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD python -c "import src.main" || exit 1
+# 健康检查：完整 MQTT 上线序列成功后由客户端创建 readiness marker。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD test -f /tmp/babymonitor-mqtt-ready || exit 1
 
 CMD ["python", "-m", "src.main", "--config", "/app/config.yaml"]

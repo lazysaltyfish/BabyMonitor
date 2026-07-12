@@ -1,175 +1,179 @@
-# 宝宝安全健康智能监控系统（Intel 平台）
+# BabyMonitor 婴儿辅助监控分析服务
 
-> ⚠️ **重要：本系统不是医疗器械，不是婴儿猝死综合征（SIDS）预防设备，也不能替代医用级生理监护仪。**
-> 详见 [设计文档 §0 安全免责声明](docs/DESIGN.md)。本系统定位为**辅助提醒工具**，存在不可避免的漏报风险，不得作为婴幼儿唯一监护手段。
+> ⚠️ **安全免责声明：本项目不是医疗器械，不是婴儿猝死综合征（SIDS）预防设备，也不能替代医用级生理监护仪。**
+> 家用摄像头、模型、网络、电源和主机都可能失效，系统存在误报与漏报风险。请勿将其作为婴幼儿唯一监护手段，并始终遵循专业机构发布的安全睡眠建议。
 
-基于家用 RTSP/ONVIF 摄像头的私有化、低延迟、**容灾优先**的婴儿安全辅助监控系统。架构与完整设计见 [`docs/DESIGN.md`](docs/DESIGN.md)（v1.1 修订版）。
+BabyMonitor 从摄像头 RTSP 音频流做本地哭声分析，并把状态通过 MQTT 发布给已有的 Home Assistant。Home Assistant、Mosquitto 和 Frigate 都是用户手动管理的**外部系统**；本仓库不安装、初始化或修改它们。
 
-> **实施状态**：MVP 已端到端验证（视频拉流预览、音频哭声检测、HA 看板、看门狗）。T2 本地蜂鸣器暂未接入硬件，报警当前走 T1 手机推送 + T3 看门狗。V2 防窒息微服务为脚手架占位（`alarm_fsm.py` 已完整实现，模型相关模块待训练后填充，见 [`services/anti-suffocation/README.md`](services/anti-suffocation/README.md)）。
+## 当前实现状态
 
-## 架构一览（双机部署）
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| 音频哭声分析 | 已实现、当前部署 | FFmpeg 拉取音频，YAMNet/OpenVINO 推理，滑动窗口平滑，通过 MQTT 发布状态、事件与诊断数据 |
+| Home Assistant 实体 | 已实现 | 服务连接 broker 后发布 retained MQTT Discovery 配置，HA 自动创建实体 |
+| CPU 部署 | 默认 | 基础 Compose 不挂载 GPU 设备，模型后端默认使用 CPU |
+| WSL GPU | 可选 override | 仅在明确需要并具备对应设备时叠加 `docker-compose.wsl-gpu.yml.example` |
+| 视频防窒息分析 | V2 scaffold | 只有可测试的报警 FSM 与模块骨架；没有可用模型，也没有运行中的视频分析管道 |
 
-```
-【基础设施主机 / 专用 NVR】                    【推理主机 / 本仓库默认部署】
-                                                 (WSL2 / 轻量机，跑 feature 服务)
-  摄像头 ──► Frigate(硬解/Motion/ROI/录像) ┐          │
-     │                                     ├── MQTT ──┤
-     └─音频──► audio-cry-detect ───────────┘   ▲      │  (两机各自直连摄像头拉 RTSP，
-                    (YAMNet 哭声检测)           │      │   仅经 MQTT 解耦，无直接调用)
-                              └──► Mosquitto ◄─┘      │
-                                       │               │
-                              Home Assistant           │
-                              (报警/看板/MQTT Discovery)│
-                                       │
-                                   手机推送 + 看门狗
-```
+仓库当前的 `docker-compose.yml` **只启动 `audio-cry-detect`**。不要把 V2 scaffold 当作已实现的安全能力。
 
-- **基础设施主机**：跑 `docker-compose.infra.yml.example`（Frigate + HA + Mosquitto），负责拉流录像、控制面板、报警推送。
-- **推理主机**：跑 `docker-compose.yml`（audio-cry-detect 等 feature 服务），只做 AI 推理，经 MQTT 把结果发回基础设施主机的 HA。
-- 两机各自直连摄像头拉 RTSP，互不依赖解码产物；**唯一跨机通道是 MQTT**（见 [`docs/INFRASTRUCTURE_CONSTRAINTS.md` §8](docs/INFRASTRUCTURE_CONSTRAINTS.md)）。
-- **MVP**：CPU 拉流预览、CPU 哭声检测、ROI 动态事件、HA 看板、手机推送报警、看门狗
-- **V2**（未启用）：iGPU 硬解、OpenVINO 独立微服务做睡姿/防窒息周期推理、全家联动
+当前生产音频源每收满 **0.96 秒** PCM 才回调一次，片段之间是 **non-overlap**。配置中的 `hop_seconds: 0.48` 目前只用于平滑窗口容量计算，不控制音频源步长；默认进入 crying 需要 6 个连续高置信片段，因此按实际回调节奏约为 **5.76 秒**，不是 2.9 秒。
 
-## 目录结构
+## 边界与数据流
 
-```
-BabyMonitor/
-├── docs/DESIGN.md              # 设计文档（实施依据）
-├── docker-compose.yml          # 推理主机编排（feature 服务）
-├── docker-compose.infra.yml.example  # 基础设施主机编排模板（Frigate/HA/Mosquitto）
-├── .env.example                # 环境变量模板
-├── config/
-│   ├── frigate/                # Frigate 配置（硬解/ROI/go2rtc）
-│   ├── mosquitto/              # MQTT（强制鉴权）
-│   └── homeassistant/          # HA 配置（自动化/看板/免责）
-├── services/
-│   ├── audio-cry-detect/       # 音频哭声检测微服务（MVP）
-│   ├── anti-suffocation/       # 防窒息推理微服务（V2，预留）
-│   └── shared/                 # 共享 MQTT 契约
-├── models/                     # 模型权重（不入库）
-└── scripts/                    # 部署/运维脚本
-    ├── gen_mosquitto_passwords.sh       # 生成 MQTT 密码文件
-    ├── healthcheck.sh                  # 健康检查 + 看门狗（cron）
-    ├── install_ha_frigate_integration.sh # 安装 Frigate HA 集成（第三方组件）
-    ├── init_ha_mqtt.sh                 # 创建 HA MQTT 集成 config entry
-    ├── init_ha_frigate.sh              # 创建 HA Frigate 集成 config entry
-    ├── convert_yamnet_tflite_to_onnx.py # YAMNet 模型转换
-    └── verify_inference.py             # 推理验证
+```text
+camera audio RTSP ──► BabyMonitor audio analysis ──► external MQTT broker
+                                                        │
+                                                        └──► external Home Assistant
+                                                             MQTT Discovery + state
+
+camera RTSP ──► external Frigate（独立配置，与 BabyMonitor 无直接调用）
 ```
 
-## 快速开始（MVP · 双机部署）
+BabyMonitor 只拥有摄像头输入、分析逻辑、MQTT 契约、Discovery 发布和自身容器。broker 用户、ACL、证书、HA 自动化/通知、Frigate 摄像头与录像配置均由操作者在外部系统中管理。最小人工配置见 [外部集成指南](docs/EXTERNAL_INTEGRATION.md)，内部设计见 [技术设计](docs/DESIGN.md)。
 
-### 前置条件
-- 两台主机同局域网，均装 Docker + Docker Compose v2
-- **基础设施主机**：Debian 12 / Ubuntu 24.04（推荐），跑 Frigate/HA/Mosquitto
-- **推理主机**：同上（WSL2 亦可），跑 feature 服务
-- 摄像头：支持 RTSP（含音频流更佳），与两台主机同局域网
-- Intel iGPU（N100 及以上；MVP 仅 CPU 亦可，V2 硬解需要）
+## 快速开始
 
-> 单机部署也完全可行：把两份 .env 的 `MQTT_HOST` 都设 127.0.0.1，两套 compose 在同一台机器跑即可。
+前提：Docker Compose v2；摄像头音频 RTSP 地址可达；已有 MQTT broker；已有 Home Assistant MQTT 集成且启用了 Discovery。
 
----
+1. 复制环境配置并填写实际值：
 
-### A. 基础设施主机（Frigate + HA + Mosquitto）
+   ```bash
+   cp .env.example .env
+   ```
+
+   `.env` 至少需要有效的 `CAMERA_ID`、`CAMERA_AUDIO_RTSP_URL`、`MQTT_HOST`、`MQTT_USERNAME` 和 `MQTT_PASSWORD`。不要提交包含凭据的 `.env`。Compose 的 `env_file` 默认读取 `.env`；自动验证可用 `BABYMONITOR_ENV_FILE` 显式选择其他文件，不需要创建或读取 ignored `.env`。
+
+2. 获取 YAMNet 模型与标签。先把兼容的 Qualcomm `YamNet.onnx` 放到约定路径，再从 TensorFlow 官方 class map 生成一行一个 `display_name` 的标签文件：
+
+   ```bash
+   cp <downloaded-YamNet.onnx> models/yamnet/yamnet.onnx
+   curl -L --fail --silent --show-error \
+     https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv \
+     -o models/yamnet/yamnet_class_map.csv
+   python - <<'PY'
+   import csv
+   from pathlib import Path
+
+   source = Path("models/yamnet/yamnet_class_map.csv")
+   target = Path("models/yamnet/yamnet_labels.txt")
+   with source.open(encoding="utf-8", newline="") as stream:
+       labels = [row["display_name"] for row in csv.DictReader(stream)]
+   assert len(labels) == 521, f"expected 521 labels, got {len(labels)}"
+   target.write_text("\n".join(labels) + "\n", encoding="utf-8")
+   PY
+   ```
+
+   默认使用 Qualcomm mel 输入版；来源、输入形状和波形版转换方法见 [模型说明](models/yamnet/README.md)。模型权重不入库。
+
+3. 启动当前音频分析服务：
+
+   ```bash
+   docker compose up -d
+   ```
+
+4. 在 Home Assistant 中确认同一 MQTT 设备下自动出现哭声、服务可用性、处理健康、最新置信度和最近推理时间实体。它们来自 MQTT Discovery，无需手写实体 YAML；实际 `entity_id` 由 HA 决定，项目不假定固定名称。
+
+仅渲染并验证 Compose（不启动服务、不连接真实 broker/HA）时，可以直接使用仓库示例环境文件：
 
 ```bash
-# 1. 克隆仓库 + 配置
-cp .env.example .env
-# 编辑 .env：填摄像头 RTSP URL、MQTT 凭据；CAM01_HOST = 本机内网 IP；MQTT_HOST = 127.0.0.1
-
-# 2. 生成 Mosquitto 密码文件
-bash scripts/gen_mosquitto_passwords.sh
-
-# 3. 启动基础设施
-cp docker-compose.infra.yml.example docker-compose.infra.yml
-docker compose -f docker-compose.infra.yml up -d
-
-# 4. 访问 Home Assistant
-#    http://<基础设施主机IP>:8123  完成首次引导（创建管理员账号）
-#
-#    HA 2026.x 起，MQTT 连接和 Frigate 摄像头实体不再走 YAML，需在 HA 里建集成：
-#
-#    a) MQTT 集成（接收哭声/健康/看门狗实体）：
-#       bash scripts/init_ha_mqtt.sh
-#       （需先在 HA 界面「左下角头像→长期访问令牌」创建令牌）
-#       或手动：设置→设备与服务→添加集成→MQTT，填 127.0.0.1:1883 + .env 的 HA_MQTT 凭据
-#
-#    b) Frigate 集成（摄像头视频流 + 检测传感器）：
-#       bash scripts/install_ha_frigate_integration.sh
-#       docker compose -f docker-compose.infra.yml restart homeassistant
-#       bash scripts/init_ha_frigate.sh
-#       或手动：设置→设备与服务→添加集成→Frigate，填 http://127.0.0.1:5000
-#
-#    c) 手机装 Home Assistant Companion App 并登录
-#       （哭声/看门狗报警通过它推送，notify.mobile_app_* 依赖此）
-
-# 5. （可选）框选婴儿床 ROI
-#    编辑 config/frigate/config.yml 的 cameras.*.zones.crib，然后：
-#    docker compose -f docker-compose.infra.yml restart frigate
+BABYMONITOR_ENV_FILE=.env.example docker compose -f docker-compose.yml config -q
+BABYMONITOR_ENV_FILE=.env.example docker compose \
+  -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example config -q
 ```
 
----
-
-### B. 推理主机（audio-cry-detect 等 feature 服务）
+查看服务状态：
 
 ```bash
-# 1. 克隆仓库 + 配置
-cp .env.example .env
-# 编辑 .env：
-#   · CAM01_RTSP_URL / CAM01_AUDIO_RTSP_URL = 摄像头 RTSP（同上）
-#   · MQTT_HOST = 基础设施主机的内网 IP（跨机连 MQTT，见 INFRASTRUCTURE_CONSTRAINTS §8）
-#   · MQTT_USER / MQTT_PASSWORD = 与基础设施主机一致的凭据
-
-# 2. 获取 YAMNet 哭声检测模型（音频微服务依赖，缺则容器崩溃重启）
-#    默认用 Qualcomm mel 输入版（config.example.yaml 的 input_mode: mel）。
-#    从 HuggingFace 下载 YamNet.onnx → 改名 yamnet.onnx，再取标签文件：
-#      https://huggingface.co/qualcomm/YamNet
-cp <下载的 YamNet.onnx> models/yamnet/yamnet.onnx
-#    标签文件 yamnet_labels.txt：521 类，见 models/yamnet/README.md
-#
-#    （备选）若要波形输入版（mel 预处理 bake 进图，input_mode 改回 waveform）：
-#    pip install "tensorflow==2.15.1" "tensorflow-hub<0.17" tf2onnx "onnx==1.15.0"
-#    python scripts/convert_yamnet_tflite_to_onnx.py
-
-# 3. 启动 feature 服务
-docker compose up -d
-
-# 4. 健康检查（查本机 feature 容器 + 跨机 MQTT 可达性）
+docker compose ps
+docker compose logs -f audio-cry-detect
 bash scripts/healthcheck.sh
-
-# 5. 验证：HA 侧应出现 binary_sensor.nursery_cam_01_crying 实体并变 online
-#    （feature 服务经 MQTT Discovery 自动注册，见 mqtt_contract.py）
 ```
 
-### 看门狗（推荐加入 cron · 在推理主机上运行）
+`healthcheck.sh` 只检查 BabyMonitor 自有容器，不监控外部 broker、HA、Frigate 或其宿主机。
+
+容器 `HEALTHCHECK` 检查 `/tmp/babymonitor-mqtt-ready`，因此 container health 表示 **MQTT readiness**：只有完整发布 Discovery、`online` availability 和当前 crying state 后才会 healthy。容器启动有 60 秒启动宽限，供配置、模型和首次 broker 连接初始化；宽限后 broker 仍不可达时，进程会继续自动重连，但容器保持 `unhealthy`。这不等同于音频/推理 health entity。
+
+## 环境变量
+
+`.env.example` 是外部连接的唯一部署契约：
+
+| 变量 | 必需 | 用途 |
+|---|---:|---|
+| `CAMERA_ID` | 是 | 稳定的小写摄像头标识，用于 MQTT topic 与 Discovery unique ID |
+| `CAMERA_AUDIO_RTSP_URL` | 是 | 含音频的 RTSP 输入，可按摄像头要求携带凭据 |
+| `MQTT_HOST` | 是 | 外部 broker 的可解析主机名或地址 |
+| `MQTT_PORT` | 否 | broker 端口，默认 `1883` |
+| `MQTT_USERNAME` | 是 | BabyMonitor 发布账户 |
+| `MQTT_PASSWORD` | 是 | 发布账户密码 |
+| `MQTT_TLS` | 否 | 是否启用 TLS，默认 `false` |
+| `MQTT_CA_CERT` | 条件必需 | 私有 CA 场景下、容器内可读的证书路径 |
+| `MQTT_DISCOVERY_PREFIX` | 否 | HA Discovery 前缀，默认 `homeassistant`；不得包含 MQTT wildcard `+`、`#` 或 NUL |
+| `MQTT_TOPIC_PREFIX` | 否 | 业务 topic 前缀，默认 `babymonitor`；不得包含 MQTT wildcard `+`、`#` 或 NUL |
+| `TZ` | 否 | 容器时区，示例为 `Asia/Tokyo` |
+
+必需外部值缺失或为空、任一受支持外部变量仍含未展开占位符，或者端口、布尔值、camera ID 非法时，服务会在建立模型/网络管道前失败。算法 YAML 中其他未展开字符串不在这项启动验证的保证范围内。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。
+
+### 私有 CA 挂载
+
+`MQTT_CA_CERT` 必须是**容器内路径**。基础 Compose 不会自动挂载宿主机 CA。使用私有 CA 时，在本地创建一个小 override（例如 `docker-compose.ca.yml`）：
+
+```yaml
+services:
+  audio-cry-detect:
+    volumes:
+      - type: bind
+        source: <host-ca-path>
+        target: /run/secrets/mqtt-ca.crt
+        read_only: true
+```
+
+然后在 `.env` 中设置同一个容器内路径，并叠加 override：
+
+```dotenv
+MQTT_TLS=true
+MQTT_CA_CERT=/run/secrets/mqtt-ca.crt
+```
 
 ```bash
-# 每 1 分钟跑一次看门狗；feature 容器异常或跨机 MQTT 断连即触发本地警报 + MQTT 告警
-* * * * * cd /path/to/BabyMonitor && bash scripts/healthcheck.sh --watchdog >> /var/log/babymonitor-watchdog.log 2>&1
+docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d
 ```
 
-> healthcheck 同时探测 `${MQTT_HOST}`（跨机），任一机断网都会被发现。基础设施主机
-> 上的 Frigate/HA 容器健康由那台机器自行负责（可选：在基础设施主机也部署一份
-> healthcheck，用 `docker-compose.infra.yml` 对应的容器名）。
+## CPU 与可选 WSL GPU
 
-## 报警容灾通道（见 DESIGN.md §5.4）
+默认路径适用于普通 CPU Linux 主机：
 
-| 通道 | 实现 | 状态 | 失效降级 |
-|---|---|---|---|
-| T1 推送 | HA Companion App 高优先级通知（HA 在基础设施主机） | ✅ 已接入 | 失败触发 T3 |
-| T2 蜂鸣器 | 智能插座 + 蜂鸣器，HA 直接控制（不依赖云） | ⏸ 未接入硬件 | HA 宕机由 T3 兜底 |
-| T3 看门狗 | 推理主机 cron 脚本，探测 feature 容器 + 跨机 MQTT/端口，本地警报音 | ✅ 已接入 | 最后防线 |
+```bash
+docker compose up -d
+```
 
-> **当前报警仅 T1 + T2**：T2 蜂鸣器设计预留（见 DESIGN.md §5.4），待接入物理硬件后启用。
-> **残余风险**：双机任一单点宕机时部分通道受影响。生产环境建议两台主机各加 UPS + 互相交叉看门狗。
+只有在 WSL 已提供 `/dev/dxg` 和对应驱动库、并且你已把模型设备设置为 `GPU` 时，才叠加可选 override：
 
-## 开发与评测
+```bash
+docker compose -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example up -d
+```
 
-- AI 模型评测方法见 [`docs/DESIGN.md` §10](docs/DESIGN.md)
-- MVP 验收清单见 [`docs/DESIGN.md` §10.2](docs/DESIGN.md)
-- 项目开发里程碑见 [`docs/DESIGN.md` §11](docs/DESIGN.md)
-- **基础设施约束（改 Docker/HA/Frigate 配置前必读）**：[`docs/INFRASTRUCTURE_CONSTRAINTS.md`](docs/INFRASTRUCTURE_CONSTRAINTS.md) —— 列出无法被单元测试覆盖的部署约束（host 网络、HA 2026.x schema、tzdata 等），违反会导致 recovery mode / 拉不到流 / 实体 unknown 等难排查故障
+该 override 不是默认部署要求；对当前轻量音频模型，CPU 通常更简单。
+
+## MQTT 行为摘要
+
+- Discovery 与 availability 为 retained；availability 使用 LWT 区分进程在线/离线。
+- crying Discovery object 为 `{service}_crying`，unique ID 为 `{camera_id}_{service}_crying`。升级时服务会在**当前 configured Discovery prefix** 下清理旧 `{camera_id}/crying/config` 和 `bm/{service}_health/config`，再发布新身份。若历史配置位于固定 `homeassistant` 而当前使用自定义 prefix，需由 broker 管理员一次性清理；已有 HA 安装还应核对旧 crying/health 的 entity registry 和自动化。
+- crying 状态为 retained，哭声进入事件为 non-retained。
+- health 与 stats 每 15 秒发布且不 retained。推理停止但 health loop 仍运行时会持续发布 `degraded`；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变 unavailable。
+- 重连会重发 Discovery、availability 与当前内存状态，不主动生成新的哭声 event；但 MQTT QoS 1 是 at-least-once，连接中断等情况下消息仍可能重复，消费方应按业务需要去重。
+
+完整 topic、payload 与实体映射见 [技术设计](docs/DESIGN.md)。通知目标、看板和自动化是每个 HA 安装自己的配置，本项目不提供固定实体或通知服务名。
+
+## 测试
+
+```bash
+uv run --extra dev pytest -q
+uv run --extra dev pytest --collect-only -q
+```
+
+测试范围与真实 e2e 依赖说明见 [测试说明](tests/README.md)。
 
 ## 许可与免责
 
-本项目仅供学习与个人家庭辅助使用。**不提供任何明示或暗示的担保**，作者不对任何因使用本系统造成的损失承担责任。本系统**不能替代医用监护设备，不得作为生命安全保障依赖**。
+本项目仅供学习与个人家庭辅助使用，不提供任何明示或暗示的担保。作者不对因使用、误用、误报、漏报或系统不可用造成的损失承担责任。**不得将本项目作为生命安全保障依赖。**

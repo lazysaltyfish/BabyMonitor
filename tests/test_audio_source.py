@@ -1,4 +1,4 @@
-"""audio_source 单测（见 docs/DESIGN.md §5.2.2）。
+"""audio_source 单测（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 不连真实 RTSP 流，验证：
 - bytes_per_chunk 计算正确（YAMNet 16kHz/0.96s/S16LE → 30720 bytes）；
@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import io
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,7 +18,7 @@ from src.audio_source import AudioSourceConfig, AudioStreamError, FFmpegAudioSou
 
 
 class TestChunkSize:
-    """§5.2.3 输入约束：每片 0.96s @ 16kHz mono S16LE = 30720 bytes。"""
+    """YAMNet 输入约束：每片 0.96s @ 16kHz mono S16LE = 30720 bytes。"""
 
     def test_default_chunk_bytes(self):
         cfg = AudioSourceConfig(rtsp_url="rtsp://x", sample_rate=16000,
@@ -330,4 +331,24 @@ class TestReconnectStateMachine:
         src.run()  # 应正常返回
         assert src._stop.is_set()
 
+    def test_run_does_not_log_rtsp_credentials(self, monkeypatch, caplog):
+        """启动日志不得泄露 RTSP URL 中的用户名或密码。"""
+        import src.audio_source as audiomod
 
+        rtsp_url = "rtsp://camera-user:camera-secret@cam.local/audio"
+        cfg = AudioSourceConfig(rtsp_url=rtsp_url)
+        src = self._make_source([], [], cfg)
+
+        def fake_popen(*args, **kwargs):
+            src.stop()
+            proc = MagicMock()
+            proc.stdout = io.BytesIO(b"")
+            return proc
+
+        monkeypatch.setattr(audiomod.subprocess, "Popen", fake_popen)
+        with caplog.at_level(logging.INFO, logger=audiomod.log.name):
+            src.run()
+
+        assert rtsp_url not in caplog.text
+        assert "camera-user" not in caplog.text
+        assert "camera-secret" not in caplog.text

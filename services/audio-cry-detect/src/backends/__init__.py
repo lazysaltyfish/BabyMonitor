@@ -1,5 +1,5 @@
 """
-推理后端抽象（见 docs/DESIGN.md §5.2.3）。
+推理后端抽象（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 把「如何跑模型」与「YAMNet 业务逻辑（标签解析、置信度聚合、PCM 归一化）」解耦。
 业务层（yamnet_inference.YAMNetInference）只依赖这里定义的 Backend 协议，

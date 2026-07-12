@@ -1,4 +1,4 @@
-"""端到端哭声检测 e2e 测试（见 docs/DESIGN.md §5.2.3、§10 评测）。
+"""端到端哭声检测 e2e 测试（见 docs/DESIGN.md 的「当前音频管道与限制」和「测试与验收」）。
 
 与单测的区别：本测试加载**真实的 OpenVINO 推理库 + 真实 YAMNet ONNX 权重 + 真实
 婴儿哭声音频**，验证整条管道 wav→mel→推理→概率 能端到端跑通，且**真正检测到哭声**。
@@ -26,11 +26,11 @@ MODEL_ONNX = PROJECT_ROOT / "models" / "yamnet" / "yamnet.onnx"
 MODEL_LABELS = PROJECT_ROOT / "models" / "yamnet" / "yamnet_labels.txt"
 CRY_WAV = PROJECT_ROOT / "tests" / "fixtures" / "baby_cry_41169.wav"
 
-# 真实音频约束（见 §5.2.3）
+# 真实音频约束（见 models/yamnet/README.md 的「输入约束」）
 # Qualcomm YamNet chunk = 0.98s（app.py CHUNK_LENGTH=0.98）
 SAMPLE_RATE = 16000
 CHUNK_SAMPLES = 15680  # 0.98s
-HOP_SAMPLES = 7680     # 0.48s（50% overlap）
+HOP_SAMPLES = 7680     # e2e WAV 滑窗专用 0.48s；不代表生产 audio_source 步长
 
 pytestmark = pytest.mark.e2e
 

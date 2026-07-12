@@ -1,4 +1,4 @@
-# 音频哭声检测微服务依赖（见 docs/DESIGN.md §5.2）
+# 音频哭声检测微服务依赖（见 docs/DESIGN.md 的「当前音频管道与限制」）
 # 运行时：可切换后端（config.model.backend）
 #   - openvino    原生 OpenVINO（CPU；有 /dev/dri 时上 iGPU）
 #   - onnxruntime ONNX Runtime + EP（OpenVINO EP 随 onnxruntime 提供）

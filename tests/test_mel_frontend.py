@@ -1,4 +1,4 @@
-"""mel_frontend 单测（见 docs/DESIGN.md §5.2.3）。
+"""mel_frontend 单测（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 验证 PCM → log-mel 预处理（用于 mel 输入版 YAMNet ONNX）。
 预处理严格对齐 Qualcomm YAMNet 预处理（torch_audioset.WaveformToInput，

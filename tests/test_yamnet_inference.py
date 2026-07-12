@@ -1,4 +1,4 @@
-"""yamnet_inference 单测（见 docs/DESIGN.md §5.2.3）。
+"""yamnet_inference 单测（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 ⚠️ 关键：通过 mock get_backend 注入 FakeBackend，**绝不真 import onnxruntime/openvino**。
 真实推理库是 ~1GB 内存的 C++ 库，单测只为验证纯 Python 逻辑（标签解析、

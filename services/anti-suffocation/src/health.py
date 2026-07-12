@@ -1,4 +1,4 @@
-"""健康监测（与音频微服务同构）。见 docs/DESIGN.md §5.2.5。⚠️ V2 占位。"""
+"""健康监测（与音频微服务同构）。见 services/anti-suffocation/README.md。⚠️ V2 占位。"""
 from __future__ import annotations
 
 

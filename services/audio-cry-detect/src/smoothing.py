@@ -1,8 +1,9 @@
 """
-滑动窗口平滑（见 docs/DESIGN.md §5.2.4）。
+滑动窗口平滑（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 策略（防误报）：
-- 维护一个滑窗（默认 3s，≈6 帧 @0.48s/帧）的逐帧置信度；
+- 用 window_sec / hop_seconds 计算滑窗容量（默认 maxlen=6）；
+- hop_seconds 不控制音频源；生产输入是 0.96s non-overlap 片段；
 - 进入 crying：窗口内连续 N 帧置信度 > threshold_on（默认 0.80）；
 - 退出 crying：连续低于 threshold_off（默认 0.50）超过 5s。
 
@@ -23,7 +24,7 @@ class SmoothingConfig:
     window_sec: float = 3.0
     threshold_on: float = 0.80
     threshold_off: float = 0.50
-    min_consecutive_frames: int = 6  # 进入状态所需连续帧（≈ 6 * 0.48 ≈ 2.9s）
+    min_consecutive_frames: int = 6  # 生产 0.96s non-overlap 回调下约 5.76s
     hop_seconds: float = 0.48
 
 

@@ -1,67 +1,18 @@
-# =============================================================================
-# BabyMonitor 推理主机编排（feature 服务）
-# 见 docs/DESIGN.md §9.3 + docs/INFRASTRUCTURE_CONSTRAINTS.md §8 跨机部署
-#
-# 架构（双机部署）：
-#   【基础设施主机】 Frigate + HA + Mosquitto  → docker-compose.infra.yml.example
-#   【本机 / 推理主机】 audio-cry-detect (+anti-suffocation V2)  → 本文件
-#
-# 两机通过局域网 MQTT 通信：本机 feature 服务连到基础设施主机的 Mosquitto
-# （.env 的 MQTT_HOST 填基础设施主机内网 IP），并各自直连摄像头拉 RTSP。
-# feature 服务与 Frigate/HA 之间无直接调用，仅经 MQTT 解耦（见 docs §3）。
-#
-# 用法： cp .env.example .env && docker compose up -d
-# =============================================================================
-
 name: babymonitor
 
 services:
-  # ----------------------------------------------------------------------------
-  # 音频哭声检测微服务（MVP 核心，见 docs/DESIGN.md §5.2）
-  # ----------------------------------------------------------------------------
   audio-cry-detect:
     build:
-      # 构建上下文为仓库根，以便 Dockerfile 内 COPY services/shared
       context: .
       dockerfile: services/audio-cry-detect/Dockerfile
     container_name: babymonitor-audio-cry-detect
     restart: unless-stopped
-    env_file: .env
-    # host 网络：WSL2 下默认 bridge 网络无法 NAT 到局域网摄像头（与 Frigate 同因，
-    # 见 docs/INFRASTRUCTURE_CONSTRAINTS.md §1.1）。audio 需直连 192.168.1.x 的 RTSP
-    # 拉音频流，故同样用 host。本服务不监听任何端口（纯出站：拉 RTSP + 连 MQTT），
-    # host 模式无端口冲突。连 MQTT 须用基础设施主机 IP（host 模式无 Docker DNS 解析
-    # 服务名 mosquitto），由 .env 的 MQTT_HOST 控制。
+    env_file: ${BABYMONITOR_ENV_FILE:-.env}
     network_mode: host
     volumes:
       - ./models/yamnet:/models/yamnet:ro
       - ./services/audio-cry-detect/config.example.yaml:/app/config.yaml:ro
-      - audio_segments:/data/segments  # 啼哭事件片段落盘（可选）
-      - /usr/lib/wsl:/usr/lib/wsl:ro   # WSL GPU 驱动库（/dev/dxg 配套）
-    # 推理后端由 config.model.backend 选择（openvino|onnxruntime）。
-    # WSL2+Intel iGPU 容器内 GPU 直通：挂 /dev/dxg + /usr/lib/wsl（libdxcore.so），
-    # 镜像内装 Intel NEO 运行时（见 Dockerfile），LD_LIBRARY_PATH 由 Dockerfile 设。
-    # 实测容器内 OpenVINO available_devices=['CPU','GPU']，GPU 可用。
-    devices:
-      - /dev/dxg:/dev/dxg
-
-  # ----------------------------------------------------------------------------
-  # V2：防窒息推理微服务（默认注释，启用见 docs/DESIGN.md §6）
-  # ----------------------------------------------------------------------------
-  # anti-suffocation:
-  #   build:
-  #     context: .
-  #     dockerfile: services/anti-suffocation/Dockerfile
-  #   container_name: babymonitor-anti-suffocation
-  #   restart: unless-stopped
-  #   env_file: .env
-  #   volumes:
-  #     - ./models/suffocation_openvino:/models/suffocation:ro
-  #     - ./services/anti-suffocation/config.example.yaml:/app/config.yaml:ro
-  #   devices:
-  #     - /dev/dri:/dev/dri
-  #   group_add:
-  #     - "${RENDER_GID:-104}"
+      - audio_segments:/data/segments
 
 volumes:
   audio_segments:

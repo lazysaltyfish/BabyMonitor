@@ -1,10 +1,9 @@
-# ---- Secrets / 本地配置（含凭据，严禁入库）----
+# ---- External infrastructure runtime data (never project-owned) ----
 .env
 .env.*
 !.env.example
 config/mosquitto/passwords
 config/mosquitto/passwords.*
-# HA 凭据（MQTT 密码等），只有 secrets.yaml.example 入库
 config/homeassistant/secrets.yaml
 *.pem
 *.key
@@ -17,16 +16,12 @@ config/homeassistant/*.db-wal
 config/homeassistant/deps/
 config/homeassistant/tts/
 config/homeassistant/ced/
-# HA 自动生成的状态；手动配置除外
 config/homeassistant/.storage/
-!config/homeassistant/.storage/lovelace*
 config/homeassistant/.HA_VERSION
 config/homeassistant/.ha_run.lock
 config/homeassistant/.cache/
 config/homeassistant/home-assistant.log*
-# HA 内置蓝图模板，非项目配置
 config/homeassistant/blueprints/
-# 第三方集成（如 frigate），运行时由脚本安装，不入库
 config/homeassistant/custom_components/
 
 # ---- Frigate / 录像 ----
@@ -39,6 +34,7 @@ frigate_media/
 models/yamnet/*.onnx
 models/yamnet/*.tflite
 models/yamnet/*.txt
+models/yamnet/yamnet_class_map.csv
 !models/yamnet/.gitkeep
 models/suffocation_openvino/*.bin
 models/suffocation_openvino/*.xml

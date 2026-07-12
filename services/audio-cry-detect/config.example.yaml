@@ -1,11 +1,7 @@
-# 音频哭声检测微服务配置（见 docs/DESIGN.md §5.2）
-# 可被环境变量覆盖（.env 的 YAMNET_* / CAM01_* 等）
+# 音频哭声检测微服务本地分析配置（见 docs/DESIGN.md 的「当前音频管道与限制」）
 
-# ---- 摄像头 / 流 ----
+# ---- FFmpeg 拉流参数 ----
 camera:
-  id: nursery_cam_01
-  audio_rtsp_url: ${CAM01_AUDIO_RTSP_URL}   # 含音频的 RTSP 流
-  # FFmpeg 拉流参数
   ffmpeg:
     # -rtsp_transport tcp 更稳定（UDP 易丢包导致杂音误判）
     # -stimeout（微秒）：RTSP socket IO 超时。注意版本差异——
@@ -22,7 +18,7 @@ audio:
   channels: 1               # 单声道
   sample_fmt: s16           # 16-bit PCM
   chunk_seconds: 0.96       # YAMNet 单片段长度（关键约束）
-  hop_seconds: 0.48         # 滑动步长（50% overlap，每 0.48s 一帧）
+  hop_seconds: 0.48         # 只用于平滑窗口容量，不是生产音频源步长
 
 # ---- YAMNet 模型 ----
 model:
@@ -53,24 +49,12 @@ model:
     #   - "OpenVINOExecutionProvider"
     #   - "CPUExecutionProvider"
 
-# ---- 滑动窗口平滑（防误报，§5.2.4）----
+# ---- 滑动窗口平滑（防误报）----
 smoothing:
-  window_sec: 3.0           # 窗口长度（默认 3s ≈ 6 帧）
+  window_sec: 3.0           # 与 hop_seconds 合算窗口 maxlen=6，不代表真实 3s 回调跨度
   threshold_on: 0.80        # 进入 crying 状态阈值（窗口内连续帧 > 此值）
   threshold_off: 0.50       # 退出 crying 状态阈值（连续 5s 低于此值则清除）
   min_consecutive_frames: 6 # 进入状态需连续帧数（防抖）
-
-# ---- MQTT ----
-# host 由环境变量 MQTT_HOST 控制：host 网络模式用 127.0.0.1（无 Docker DNS），
-# bridge 模式可用 mosquitto（服务名）。默认 127.0.0.1 适配本项目 host 部署。
-mqtt:
-  host: ${MQTT_HOST}
-  port: 1883
-  user: ${MQTT_USER}
-  password: ${MQTT_PASSWORD}
-  client_id: audio-cry-detect
-  # 心跳与看门狗（§3.1、§5.4.3）
-  heartbeat_interval_sec: 15
 
 # ---- 健康监测 ----
 health:
@@ -79,7 +63,7 @@ health:
   reconnect_max_sec: 30
   watchdog_failures: 5      # 连续失败次数超此 → 触发 watchdog 告警
 
-# ---- 段段落盘（可选，隐私优先，默认关闭，§7）----
+# ---- 段段落盘（可选，隐私优先，默认关闭）----
 recording:
   enabled: false
   segments_dir: /data/segments

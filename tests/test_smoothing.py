@@ -1,7 +1,7 @@
-"""smoothing 单测：滑动窗口哭声判定（见 docs/DESIGN.md §5.2.4）。
+"""smoothing 单测：滑动窗口哭声判定（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 策略回顾：
-- 进入 crying：窗口内连续 N 帧 ≥ threshold_on（默认 6 帧，≈2.9s）
+- 进入 crying：窗口内连续 N 帧 ≥ threshold_on（默认 6 帧；生产 non-overlap 回调约 5.76s）
 - 退出 crying：连续低置信（< threshold_off）超过 5s
 """
 from __future__ import annotations
@@ -76,7 +76,7 @@ class TestStayCrying:
 
 
 class TestExitCrying:
-    """退出条件（见 §5.2.4）：最近 3 帧全低于 threshold_off，且该低置信段
+    """退出条件：最近 3 帧全低于 threshold_off，且该低置信段
     从 low_since 起持续 ≥5s。下面用 hop=1s（每帧 1 秒）使时序清晰。"""
 
     def _enter_crying(self, sm, hop=1.0):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-把 YAMNet 模型转换为 ONNX（见 docs/DESIGN.md §5.2.3、§14.5）。
+把 YAMNet 波形输入模型转换为 ONNX（见 models/yamnet/README.md）。
 
 输入：YAMNet 原生 TF/Keras → TFLite（波形输入，521 类输出）。
 输出：ONNX（含波形预处理入图），供推理后端（openvino / onnxruntime）加载。
@@ -23,8 +23,21 @@ hub.KerasLayer 包 Model，在 TF≥2.15/Keras3 上因 (None,None) vs (None,) �
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import sys
 from pathlib import Path
+
+
+YAMNET_CLASS_MAP_URL = (
+    "https://raw.githubusercontent.com/tensorflow/models/master/"
+    "research/audioset/yamnet/yamnet_class_map.csv"
+)
+
+
+def parse_yamnet_labels(csv_text: str) -> list[str]:
+    """Extract one display_name per model output from the official class map."""
+    return [row["display_name"] for row in csv.DictReader(io.StringIO(csv_text))]
 
 
 def main() -> int:
@@ -88,18 +101,12 @@ def main() -> int:
         str(sm_dir), output_path=str(out_path))
     print(f"[OK] ONNX 已写入 {out_path}")
 
-    # 写标签（YAMNet 521 类，TF Hub 仓库 yamnet_label_map.csv）
-    print("[INFO] 下载 YAMNet 标签（yamnet_label_map.csv）...")
+    # 写标签（YAMNet 521 类，TensorFlow models 官方 class map）
+    print("[INFO] 下载 YAMNet 标签（yamnet_class_map.csv）...")
     import urllib.request
-    import csv
-    import io
-    url = "https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_label_map.csv"
-    with urllib.request.urlopen(url) as resp:  # noqa: S310 - 官方仓库固定 URL
+    with urllib.request.urlopen(YAMNET_CLASS_MAP_URL) as resp:  # noqa: S310
         text = resp.read().decode("utf-8")
-    labels = []
-    for row in csv.DictReader(io.StringIO(text)):
-        # CSV 列: index,mid,display_name
-        labels.append(row["display_name"])
+    labels = parse_yamnet_labels(text)
     labels_path.write_text("\n".join(labels), encoding="utf-8")
     print(f"[OK] 标签已写入 {labels_path}（共 {len(labels)} 类）")
 
