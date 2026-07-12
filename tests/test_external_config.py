@@ -35,7 +35,7 @@ def test_external_settings_reject_unexpanded_placeholder():
 
 @pytest.mark.parametrize(
     "key",
-    ["MQTT_CA_CERT", "MQTT_DISCOVERY_PREFIX", "MQTT_TOPIC_PREFIX"],
+    ["MQTT_CA_CERT", "MQTT_DISCOVERY_PREFIX", "MQTT_TOPIC_PREFIX", "TZ"],
 )
 def test_external_settings_reject_unexpanded_optional_placeholder(key):
     with pytest.raises(ConfigError, match=key):

@@ -58,6 +58,7 @@ class ExternalSettings:
             "MQTT_CA_CERT",
             "MQTT_DISCOVERY_PREFIX",
             "MQTT_TOPIC_PREFIX",
+            "TZ",
         ):
             if "${" in env.get(key, ""):
                 raise ConfigError(f"{key} contains an unresolved placeholder")
