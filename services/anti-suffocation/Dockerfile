@@ -1,4 +1,4 @@
-# 防窒息推理微服务镜像（V2，见 docs/DESIGN.md §6）
+# 防窒息推理微服务镜像（V2 scaffold，见 services/anti-suffocation/README.md）
 # ⚠️ 当前为脚手架：模型就绪后取消注释 + 填充实现。
 #
 # 保留未来 V2 所需的 Intel graphics runtime 依赖。

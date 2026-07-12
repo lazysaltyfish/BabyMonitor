@@ -1,5 +1,5 @@
 """
-10 秒持续状态机（见 docs/DESIGN.md §6.4）。
+10 秒持续状态机（见 services/anti-suffocation/README.md 的「当前状态」）。
 
 状态：CLEAR → PENDING → ALARM
 - CLEAR：无危险姿态。
@@ -12,7 +12,7 @@
 - 进入 ALARM 后状态保持，直到危险姿态消除（发布 CLEAR）。
 
 **关键**：本状态机不依赖 Motion 门控——即使婴儿静止（俯卧不动），
-周期推理每 3s 仍会喂入观测，保证最危险状态被持续评估（§14.1 修正）。
+周期推理每 3s 仍会喂入观测，保证最危险状态被持续评估。
 """
 from __future__ import annotations
 

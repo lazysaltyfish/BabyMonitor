@@ -1,5 +1,5 @@
 """
-MQTT 消息契约 —— 所有微服务共用（见 docs/DESIGN.md §3）。
+MQTT 消息契约 —— 所有微服务共用（见 docs/DESIGN.md 的「MQTT 输出契约」）。
 
 禁止在各服务内散落硬编码 topic 字符串。所有 topic 前缀、payload 字段、
 QoS、retain 策略在此统一定义。
@@ -88,7 +88,7 @@ def discovery_topic(component: str, camera_id: str, entity: str) -> str:
     return _DEFAULT_CONTRACT.discovery(component, camera_id, entity)
 
 
-# 心跳间隔与看门狗阈值（与 §3.1、§5.4.3 对齐）
+# 心跳间隔与看门狗阈值（与 docs/DESIGN.md 的「Availability、health 与故障语义」对齐）
 HEARTBEAT_INTERVAL_SEC = 15
 WATCHDOG_TIMEOUT_SEC = 60  # HA 端：3 次心跳未到即告警
 
@@ -107,7 +107,7 @@ def make_payload(
     confidence: float | None = None,
     **metadata,
 ) -> dict:
-    """构造统一 payload（见 §3.2）。timestamp 由调用方填或 mqtt_client 填。"""
+    """构造统一 payload（见 docs/DESIGN.md 的「MQTT 输出契约」）。timestamp 由调用方填或 mqtt_client 填。"""
     payload = {
         "camera_id": camera_id,
         "service": service,

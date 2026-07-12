@@ -6,7 +6,7 @@ import struct
 import pytest
 
 
-# ---- YAMNet 输入约束（见 §5.2.3）----
+# ---- YAMNet 输入约束（见 models/yamnet/README.md）----
 SAMPLE_RATE = 16000
 CHUNK_SECONDS = 0.96
 # 一个 0.96s 片段的样本数与字节数（S16LE）

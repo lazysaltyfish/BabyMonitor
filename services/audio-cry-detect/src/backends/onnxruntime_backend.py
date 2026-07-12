@@ -1,5 +1,5 @@
 """
-ONNX Runtime 推理后端（见 docs/DESIGN.md §5.2.3）。
+ONNX Runtime 推理后端（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 从 v1.1 的 YAMNetInference 直接 import onnxruntime 的逻辑剥离而来，
 保留 EP 列表过滤 + CPU 兜底行为。

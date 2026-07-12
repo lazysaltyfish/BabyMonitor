@@ -1,8 +1,8 @@
-"""alarm_fsm 单测（V2，见 docs/DESIGN.md §6.4）。
+"""alarm_fsm 单测（V2，见 services/anti-suffocation/README.md）。
 
 状态机：CLEAR → PENDING（检测到危险姿态）→ ALARM（持续 ≥ persistence_sec）
 复位：face_up 立即 CLEAR；连续 N 帧 unknown → CLEAR。
-关键：不依赖 Motion（§14.1 修正），即使婴儿静止也周期评估。
+关键：不依赖 Motion，即使婴儿静止也周期评估。
 """
 from __future__ import annotations
 

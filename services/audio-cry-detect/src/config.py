@@ -1,4 +1,4 @@
-"""配置加载：合并 YAML + 环境变量占位替换（见 docs/DESIGN.md §5.2）。"""
+"""配置加载：合并 YAML + 环境变量占位替换（见 docs/DESIGN.md 的「环境配置契约」）。"""
 from __future__ import annotations
 
 import os

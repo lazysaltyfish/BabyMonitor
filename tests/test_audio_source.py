@@ -1,4 +1,4 @@
-"""audio_source 单测（见 docs/DESIGN.md §5.2.2）。
+"""audio_source 单测（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 不连真实 RTSP 流，验证：
 - bytes_per_chunk 计算正确（YAMNet 16kHz/0.96s/S16LE → 30720 bytes）；
@@ -17,7 +17,7 @@ from src.audio_source import AudioSourceConfig, AudioStreamError, FFmpegAudioSou
 
 
 class TestChunkSize:
-    """§5.2.3 输入约束：每片 0.96s @ 16kHz mono S16LE = 30720 bytes。"""
+    """YAMNet 输入约束：每片 0.96s @ 16kHz mono S16LE = 30720 bytes。"""
 
     def test_default_chunk_bytes(self):
         cfg = AudioSourceConfig(rtsp_url="rtsp://x", sample_rate=16000,
@@ -329,5 +329,4 @@ class TestReconnectStateMachine:
         monkeypatch.setattr(audiomod.subprocess, "Popen", fake_popen)
         src.run()  # 应正常返回
         assert src._stop.is_set()
-
 

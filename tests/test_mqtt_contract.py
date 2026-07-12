@@ -1,4 +1,4 @@
-"""shared/mqtt_contract 单测（见 docs/DESIGN.md §3 消息契约）。"""
+"""shared/mqtt_contract 单测（见 docs/DESIGN.md 的「MQTT 输出契约」）。"""
 import mqtt_contract as C
 import pytest
 
@@ -24,7 +24,7 @@ def test_contract_normalizes_outer_slashes():
 
 
 class TestTopicConstruction:
-    """§3.1 topic 命名规范。"""
+    """docs/DESIGN.md 「业务 topics」的命名规范。"""
 
     def test_status_topic_format(self):
         assert C.topic_status("nursery_cam_01", "crying") == \
@@ -65,7 +65,7 @@ class TestTopicConstruction:
 
 
 class TestPayloadSchema:
-    """§3.2 payload 字段。"""
+    """docs/DESIGN.md 「MQTT 输出契约」的 payload 字段。"""
 
     def test_required_fields_present(self):
         p = C.make_payload("cam1", "audio-cry-detect", "on")
@@ -94,14 +94,14 @@ class TestPayloadSchema:
         assert p["metadata"]["threshold"] == 0.8
 
     def test_camera_id_with_slash_rejected_by_convention(self):
-        # 契约约定 camera_id 不含 /（§3.1）。虽不强制，但 here just documents behavior。
+        # 契约约定 camera_id 不含 /。虽不强制，但 here just documents behavior。
         # 实际调用方责任，这里只验证正常 id 不产生多余分隔。
         assert C.topic_status("a", "b").count("babymonitor") == 1
 
 
 class TestConstants:
     def test_heartbeat_and_watchdog_aligned_with_design(self):
-        # §3.1: 心跳 15s；§5.4.3: 看门狗 60s（3 次心跳未到）
+        # 与 DESIGN 的故障语义对齐：心跳 15s，看门狗 60s。
         assert C.HEARTBEAT_INTERVAL_SEC == 15
         assert C.WATCHDOG_TIMEOUT_SEC == 60
 

@@ -1,4 +1,4 @@
-"""推理后端抽象单测（见 docs/DESIGN.md §5.2.3）。
+"""推理后端抽象单测（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 验证 backends.get_backend 工厂的分发逻辑、未知后端报错、
 以及两个后端实现的构造/推理行为——全部用 sys.modules 注入假库，

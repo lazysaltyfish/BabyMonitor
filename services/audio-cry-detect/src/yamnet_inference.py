@@ -1,5 +1,5 @@
 """
-YAMNet 推理（见 docs/DESIGN.md §5.2.3）。
+YAMNet 推理（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 输入约束（关键）：
 - 16 kHz 单声道 S16LE PCM；

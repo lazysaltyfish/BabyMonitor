@@ -1,5 +1,5 @@
 """
-健康状态聚合（见 docs/DESIGN.md §5.2.5）。
+健康状态聚合（见 docs/DESIGN.md 的「Availability、health 与故障语义」）。
 
 汇总两个信号源：
 - FFmpeg 拉流状态（healthy/degraded/disconnected）；

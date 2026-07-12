@@ -1,5 +1,7 @@
 # 外部系统最小集成指南
 
+> ⚠️ **安全免责声明：BabyMonitor 不是医疗器械，不是 SIDS 预防设备，也不能替代医用监护仪或人工看护。系统存在误报、漏报和不可用风险。**
+
 BabyMonitor 不部署或修改 Mosquitto、Home Assistant、Frigate。操作者只需在已有系统中完成以下三项人工配置。示例中的 `<mqtt-host>`、`<broker-password>`、`<business-prefix>` 等都是占位符，必须替换成实际部署值；不要假定任何固定主机地址。
 
 ## 1. Mosquitto：创建 BabyMonitor 发布账户
@@ -12,7 +14,7 @@ MQTT_PORT=<mqtt-port>
 MQTT_USERNAME=babymonitor
 MQTT_PASSWORD=<broker-password>
 MQTT_TLS=<true-or-false>
-MQTT_CA_CERT=<optional-private-ca-path>
+MQTT_CA_CERT=<optional-container-ca-path>
 MQTT_TOPIC_PREFIX=<business-prefix>
 MQTT_DISCOVERY_PREFIX=<discovery-prefix>
 ```
@@ -25,9 +27,13 @@ MQTT_DISCOVERY_PREFIX=<discovery-prefix>
 
 BabyMonitor 只发布业务消息和 retained MQTT Discovery 配置，不消费 broker topic。账户创建、密码存储、ACL 语法、监听器和证书配置均按现有 Mosquitto 运维方式完成，本仓库不生成或安装这些配置。
 
+使用私有 CA 时，`MQTT_CA_CERT` 填容器内路径，并按 [README 的私有 CA 挂载示例](../README.md#私有-ca-挂载)用本地 Compose override 把宿主证书只读挂载到同一路径；基础 Compose 不会自动挂载证书。
+
 ## 2. Home Assistant：连接同一个 broker 并启用 Discovery
 
 在 Home Assistant 已有的 MQTT 集成中填写 `<mqtt-host>`、`<mqtt-port>` 和该环境自己的 broker 凭据，并保持 MQTT Discovery 启用。HA 使用的 broker 账户必须能够订阅 `<business-prefix>/#` 与 `<discovery-prefix>/#`；这与只发布的 BabyMonitor 账户是两个权限角色。
+
+若 `MQTT_DISCOVERY_PREFIX` 使用默认值以外的前缀，HA MQTT integration 的 Discovery prefix **必须设置为同一个值**，否则 HA 不会订阅 BabyMonitor 发布的配置 topic。设置位置与 Discovery 语义见 [Home Assistant 官方 MQTT Discovery 文档](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)。
 
 BabyMonitor 启动后会通过 retained Discovery 自动注册哭声、可用性、处理健康、最新置信度和最近推理时间实体。无需实体 YAML；实际实体名称、看板、自动化和通知目标由该 HA 安装自行管理。
 

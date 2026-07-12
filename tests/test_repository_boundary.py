@@ -83,3 +83,94 @@ def test_external_guide_does_not_require_ha_token_or_frigate_api():
     assert "hass_token" not in guide
     assert ":8123/api" not in guide
     assert ":5000/api" not in guide
+
+
+def test_docs_describe_actual_chunk_cadence_and_health_expiry():
+    readme = (PROJECT / "README.md").read_text()
+    design = (PROJECT / "docs/DESIGN.md").read_text()
+    smoothing = (
+        PROJECT / "services/audio-cry-detect/src/smoothing.py"
+    ).read_text()
+    audio_config = (
+        PROJECT / "services/audio-cry-detect/config.example.yaml"
+    ).read_text()
+    for source in (readme, design):
+        assert "0.96" in source
+        assert "non-overlap" in source
+        assert "5.76" in source
+    assert "0.48 s hop" not in design
+    assert "hop_seconds" in design
+    assert "只用于平滑窗口容量" in design
+    assert "2.9" not in smoothing
+    assert "5.76" in smoothing
+    assert "@0.48s/帧" not in smoothing
+    assert "50% overlap" not in audio_config
+    assert "只用于平滑窗口容量" in audio_config
+    assert "health 报告本身停止" in design
+    assert "推理线程停止时，health 会先降级，随后因无报告而过期" not in design
+
+
+def test_external_guide_documents_discovery_prefix_and_safety_boundary():
+    guide = (PROJECT / "docs/EXTERNAL_INTEGRATION.md").read_text()
+    assert "不是医疗器械" in guide
+    assert "MQTT_DISCOVERY_PREFIX" in guide
+    assert "必须设置为同一个值" in guide
+    assert "https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery" in guide
+
+
+def test_docs_provide_executable_official_yamnet_labels_workflow():
+    sources = [
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "models/yamnet/README.md").read_text(),
+    ]
+    for source in sources:
+        assert "yamnet_class_map.csv" in source
+        assert "curl -L --fail" in source
+        assert "csv.DictReader" in source
+        assert 'row["display_name"]' in source
+
+
+def test_docs_explain_private_ca_mount_and_actual_unique_ids():
+    readme = (PROJECT / "README.md").read_text()
+    design = (PROJECT / "docs/DESIGN.md").read_text()
+    for source in (readme, design):
+        assert "MQTT_CA_CERT=/run/secrets/mqtt-ca.crt" in source
+        assert "source: <host-ca-path>" in source
+        assert "target: /run/secrets/mqtt-ca.crt" in source
+        assert "read_only: true" in source
+        assert "基础 Compose 不会自动挂载" in source
+    assert "必需外部值" in readme
+    assert "必需外部值" in design
+    assert "{camera_id}_crying" in design
+    assert "{camera_id}_{service}_{entity_key}" in design
+    assert "多摄像头或多服务不会互相覆盖" not in design
+    assert "crying ID 不含 service" in design
+    assert "同一 camera_id" in design
+
+
+def test_current_docs_and_source_have_no_stale_design_section_references():
+    tracked = subprocess.run(
+        ["git", "ls-files"],
+        cwd=PROJECT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    section_marker = chr(167)
+    offenders = {}
+    for relative in tracked:
+        if relative.startswith("docs/superpowers/"):
+            continue
+        path = PROJECT / relative
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        matches = [
+            f"{number}:{line}"
+            for number, line in enumerate(text.splitlines(), 1)
+            if section_marker in line
+        ]
+        if matches:
+            offenders[relative] = matches
+    assert offenders == {}

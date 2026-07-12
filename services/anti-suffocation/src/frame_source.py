@@ -1,5 +1,5 @@
 """
-视频帧拉取（见 docs/DESIGN.md §6.1）。
+视频帧拉取（V2 scaffold，见 services/anti-suffocation/README.md）。
 
 ⚠️ V2 占位：独立从 RTSP 拉流（不复用 Frigate 内部缓存），按 ROI 裁剪，
    以可控帧率喂入周期推理。MVP 不启用。
@@ -32,5 +32,5 @@ class FrameSource:
     def frames(self):
         """生成器：周期产出（裁剪后的 ROI 帧 BGR, ts）。V2 占位。"""
         raise NotImplementedError(
-            "见 docs/DESIGN.md §6.1：模型就绪后实现 OpenCV 拉流 + ROI 裁剪。"
+            "见 services/anti-suffocation/README.md：模型就绪后实现 OpenCV 拉流 + ROI 裁剪。"
         )

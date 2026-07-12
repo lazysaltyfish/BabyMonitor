@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-验证 OpenVINO / ONNX Runtime 推理后端在当前环境是否可用（见 docs/DESIGN.md §5.2.3）。
+验证 OpenVINO / ONNX Runtime 推理后端在当前环境是否可用（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 用途：在不下载真实 YAMNet 模型的前提下，用一个现场构建的占位 ONNX
 （纯 Gemm：输入 [1,15360] 波形 → 输出 [1,521] logits）验证：
@@ -26,7 +26,7 @@ from pathlib import Path
 
 log = logging.getLogger("verify_inference")
 
-# 与 YAMNet 一致的输入/输出形状（见 docs/DESIGN.md §5.2.3）
+# 与 YAMNet 一致的输入/输出形状（见 docs/DESIGN.md 的「当前音频管道与限制」）
 SAMPLE_RATE = 16000
 CHUNK_SECONDS = 0.96
 NUM_SAMPLES = int(SAMPLE_RATE * CHUNK_SECONDS)  # 15360

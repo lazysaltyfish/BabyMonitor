@@ -1,4 +1,4 @@
-# 防窒息推理微服务配置（V2，见 docs/DESIGN.md §6）
+# 防窒息推理微服务配置（V2 scaffold，见 services/anti-suffocation/README.md）
 # MVP 不启用；启用需先训练/转换模型并取消 compose 中注释。
 
 camera:
@@ -9,7 +9,7 @@ camera:
     bbox: [500, 300, 1400, 800]
 
 inference:
-  # **周期推理，不依赖 Motion**（§6.2 关键修正：防窒息必须独立周期跑）
+  # **周期推理，不依赖 Motion**（防窒息必须独立周期跑）
   interval_sec: 3.0
   # OpenVINO 设备：GPU(iGPU) / CPU
   device: GPU
@@ -26,12 +26,12 @@ classifier:
     face_up: 0
     face_down: 1
     covered: 2
-  # 召回优先：face_down/covered 阈值取低（宁误报不漏报，§6.3）
+  # 召回优先：face_down/covered 阈值取低（宁误报不漏报）
   danger_classes: [face_down, covered]
   unknown_class: unknown    # 婴儿不在床/检测失败
 
 alarm:
-  # 10s 持续状态机（§6.4）：连续 10s 危险姿态 → CRITICAL
+  # 10s 持续状态机：连续 10s 危险姿态 → CRITICAL
   persistence_sec: 10.0
   # 中途连续 unknown 帧数超此 → 复位（婴儿可能离床）
   clear_unknown_frames: 3

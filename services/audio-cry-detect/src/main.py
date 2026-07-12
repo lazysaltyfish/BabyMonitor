@@ -1,5 +1,5 @@
 """
-音频哭声检测微服务主程序（见 docs/DESIGN.md §5.2）。
+音频哭声检测微服务主程序（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 数据流：
   RTSP ──FFmpeg──► PCM(16k/mono/S16) ──分片0.96s──► YAMNet/ONNX ──► 滑动窗口 ──► MQTT
@@ -79,7 +79,7 @@ def main() -> int:
     )
     mqtt_cli.start()
 
-    # 安全免责声明：启动日志强提示（见 §0）
+    # 安全免责声明：启动日志强提示（见 docs/DESIGN.md 的「安全免责声明」）
     log.warning("========================================")
     log.warning("⚠️  本系统不是医疗器械，不能替代医用监护仪。")
     log.warning("    存在不可避免的漏报风险。")

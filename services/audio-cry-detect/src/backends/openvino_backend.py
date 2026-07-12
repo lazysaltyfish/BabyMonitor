@@ -1,5 +1,5 @@
 """
-OpenVINO 原生推理后端（见 docs/DESIGN.md §5.2.3、§6.2）。
+OpenVINO 原生推理后端（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 与 anti-suffocation 服务（V2）统一运行时：用 openvino.Core 直接读 ONNX
 （无需先转 IR），按 device 编译。device 不可用时自动回退 CPU（与

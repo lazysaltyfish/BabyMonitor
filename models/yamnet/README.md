@@ -18,8 +18,24 @@ Qualcomm 官方预处理（等价 VGGish：`Spectrogram(n_fft=512, power=1, cent
 ```bash
 # 1. 从 HuggingFace 下载 YamNet.onnx，改名为约定路径：
 cp <下载的 YamNet.onnx> models/yamnet/yamnet.onnx
-# 2. 标签文件（521 类，每行一个，UTF-8）：
-#    models/yamnet/yamnet_labels.txt
+
+# 2. 下载 TensorFlow 官方 521 类 class map：
+curl -L --fail --silent --show-error \
+  https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv \
+  -o models/yamnet/yamnet_class_map.csv
+
+# 3. 取 display_name 列，生成一行一个标签的 UTF-8 文件：
+python - <<'PY'
+import csv
+from pathlib import Path
+
+source = Path("models/yamnet/yamnet_class_map.csv")
+target = Path("models/yamnet/yamnet_labels.txt")
+with source.open(encoding="utf-8", newline="") as stream:
+    labels = [row["display_name"] for row in csv.DictReader(stream)]
+assert len(labels) == 521, f"expected 521 labels, got {len(labels)}"
+target.write_text("\n".join(labels) + "\n", encoding="utf-8")
+PY
 ```
 
 生成后应有：
@@ -33,7 +49,9 @@ cp <下载的 YamNet.onnx> models/yamnet/yamnet.onnx
 - Qualcomm 版 chunk 长度 **0.98s = 15680 samples**（`app.py` 的 `CHUNK_LENGTH=0.98`）。
   注意 `config.example.yaml` 的 `chunk_seconds: 0.96`（音频源切片）与它不同 ——
   `mel_frontend.py` 会把不足 15680 的样本**零填充**到 0.98s，故 0.96s 切片可用；
-  e2e 测试则直接用 0.98s chunk 对齐模型语义。详见 `docs/DESIGN.md` §5.2.3。
+  e2e 测试则直接用 0.98s chunk 对齐模型语义。当前生产 `audio_source.py` 每 0.96s
+  产生一个 **non-overlap** 片段；`hop_seconds: 0.48` 只用于平滑窗口容量，不会让
+  音频源每 0.48s 回调。默认 6 个连续高置信生产片段约需 5.76s。
 
 ## 备选：波形输入版（tflite 转换）
 

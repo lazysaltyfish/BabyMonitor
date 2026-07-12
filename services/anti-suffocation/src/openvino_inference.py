@@ -1,13 +1,13 @@
 """
-OpenVINO 推理（见 docs/DESIGN.md §6.2）。
+OpenVINO 推理（V2 scaffold，见 services/anti-suffocation/README.md）。
 
 ⚠️ 这是 V2 占位实现：实际逻辑需在自训模型（face_up/face_down/covered）完成后填充。
-   训练与数据见 §6.6（科研项目）。
+   训练与数据要求见 services/anti-suffocation/README.md 的「研究与交付门槛」。
 
 职责：
 - 加载 OpenVINO IR（.xml + .bin），优先 iGPU（device=GPU），无 iGPU 回退 CPU；
 - 对裁剪后的 ROI 帧做推理，返回检测框 + 类别 + 置信度；
-- 周期调用（每 interval_sec），**不依赖 Motion**（§6.2 关键修正）。
+- 周期调用（每 interval_sec），**不依赖 Motion**。
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class OpenVINOInference:
             # self.compiled = core.compile_model(self.model, self.device)
             # 上述加载在模型就绪后启用；当前抛占位提示
             raise NotImplementedError(
-                "防窒息模型尚未训练完成。请见 docs/DESIGN.md §6.5/§6.6 "
+                "防窒息模型尚未训练完成。请见 services/anti-suffocation/README.md "
                 "完成数据采集与 YOLO 训练，导出 OpenVINO IR 后启用此模块。"
             )
         except ImportError:
@@ -53,4 +53,4 @@ class OpenVINOInference:
 
     def infer(self, frame_bgr):
         """输入 BGR 帧（已裁剪到 ROI），返回 Detection 列表。V2 占位返回空。"""
-        raise NotImplementedError("见 §6.6：模型训练完成后实现")
+        raise NotImplementedError("见 services/anti-suffocation/README.md：模型训练完成后实现")

@@ -1,4 +1,4 @@
-"""health 单测（见 docs/DESIGN.md §5.2.5 健康与容灾）。
+"""health 单测（见 docs/DESIGN.md 的「Availability、health 与故障语义」）。
 
 状态优先级：disconnected > degraded(stream) > degraded(inference stale) > healthy。
 """

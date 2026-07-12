@@ -1,4 +1,4 @@
-"""config 单测：${ENV} 占位符展开（见 docs/DESIGN.md §5.2 配置加载）。
+"""config 单测：${ENV} 占位符展开（见 docs/DESIGN.md 的「环境配置契约」）。
 
 config.py 在两个微服务内各有一份（同构），这里测音频微服务版（anti-suffocation 同理）。
 """

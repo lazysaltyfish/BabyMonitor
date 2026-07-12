@@ -1,5 +1,5 @@
 """
-FFmpeg 音频拉流（见 docs/DESIGN.md §5.2.2）。
+FFmpeg 音频拉流（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 职责：
 - 用 ffmpeg 子进程建立与摄像头音频 RTSP 流的持久连接，输出 PCM；

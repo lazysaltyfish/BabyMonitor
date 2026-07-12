@@ -1,9 +1,9 @@
-# 音频哭声检测微服务镜像（见 docs/DESIGN.md §5.2）
+# 音频哭声检测微服务镜像（见 docs/DESIGN.md 的「当前音频管道与限制」）
 # 构建上下文须为项目根目录（为复用 services/shared，见 compose 中 build.context 注释）。
 #
 # 基础镜像用 ubuntu:22.04 而非 python:3.11-slim（Debian）—— Intel compute-runtime
 # (intel-opencl-icd / NEO) 只在 Intel graphics repo 的 Ubuntu 构建里提供，Debian 无此包。
-# 见 docs/DESIGN.md §9「GPU 容器配置」。
+# 见 README.md 的「CPU 与可选 WSL GPU」。
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive

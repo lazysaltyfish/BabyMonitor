@@ -6,7 +6,7 @@
 uv run --extra dev pytest --collect-only -q
 ```
 
-本次文档更新时该命令实际收集 **161 tests**。以后新增、参数化或删除测试时，应重新运行 collection；不要手工沿用这个快照判断覆盖完整性。
+本次文档更新时该命令实际收集 **167 tests**。以后新增、参数化或删除测试时，应重新运行 collection；不要手工沿用这个快照判断覆盖完整性。
 
 ## 运行
 
@@ -41,6 +41,7 @@ uv run --extra dev pytest --cov
 | mel frontend | `test_mel_frontend.py` | 输出形状、padding、dtype、确定性与 Qualcomm 语义校准 |
 | MQTT 客户端 | `test_mqtt_client.py` | LWT、Discovery、availability、state/event、health/stats、重连、TLS 与失败清理 |
 | MQTT 契约 | `test_mqtt_contract.py` | 可配置 topic、payload、QoS 约定和 service ID |
+| 模型工具 | `test_model_tooling.py` | 官方 YAMNet class map URL 与包逗号 `display_name` 解析 |
 | 仓库边界 | `test_repository_boundary.py` | 不携带外部基础设施资产、无运行时直连、CPU 基础 Compose 和文档边界 |
 | crying 平滑 | `test_smoothing.py` | 连续帧进入、持续低值退出和阈值边界 |
 | YAMNet 适配 | `test_yamnet_inference.py` | 类别解析、置信度聚合和 PCM 归一化 |

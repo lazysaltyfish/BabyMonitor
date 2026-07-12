@@ -1,5 +1,5 @@
 """
-YAMNet log-mel 频谱前端（见 docs/DESIGN.md §5.2.3）。
+YAMNet log-mel 频谱前端（见 docs/DESIGN.md 的「当前音频管道与限制」）。
 
 高通 AI Lab 发布的 YamNet.onnx（huggingface.co/qualcomm/YamNet）输入是已算好的
 log-mel 频谱 (1,1,96,64)，而非原始波形。本模块把 16kHz PCM → log-mel 频谱。

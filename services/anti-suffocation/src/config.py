@@ -1,4 +1,4 @@
-"""配置加载（与音频微服务同构）。见 docs/DESIGN.md §6。"""
+"""配置加载（与音频微服务同构）。见 services/anti-suffocation/README.md。"""
 from __future__ import annotations
 
 import os

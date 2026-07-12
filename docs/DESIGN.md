@@ -47,7 +47,7 @@ camera audio RTSP
 FFmpeg persistent process ──► PCM 16 kHz mono S16
         │
         ▼
-0.96 s chunks / 0.48 s hop ──► mel frontend ──► YAMNet inference
+0.96 s non-overlap chunks ──► mel frontend ──► YAMNet inference
         │
         ▼
 cry-class confidence ──► sliding-window smoothing ──► MQTT client
@@ -84,12 +84,33 @@ Frigate 可独立消费同一摄像头流，但不在这条链路中，也不与
 | `MQTT_USERNAME` | 是 | 无 | BabyMonitor 发布账户 |
 | `MQTT_PASSWORD` | 是 | 无 | 发布账户密码，不得记录到日志 |
 | `MQTT_TLS` | 否 | `false` | 接受标准真假布尔写法 |
-| `MQTT_CA_CERT` | 条件必需 | 空 | 私有 CA 场景中的证书路径；空值使用系统信任库 |
+| `MQTT_CA_CERT` | 条件必需 | 空 | 私有 CA 场景中容器内可读的证书路径；空值使用系统信任库 |
 | `MQTT_DISCOVERY_PREFIX` | 否 | `homeassistant` | Discovery topic 前缀，移除首尾斜线后不得为空 |
 | `MQTT_TOPIC_PREFIX` | 否 | `babymonitor` | 业务 topic 前缀，移除首尾斜线后不得为空 |
 | `TZ` | 否 | `Asia/Tokyo` | 容器日志时区 |
 
-服务在装载模型和连接外部系统前解析必需值。缺失、空值、未展开占位符、非法端口、非法布尔值或不安全的 `CAMERA_ID` 会使启动失败，并只报告变量名与验证原因。
+服务在装载模型和连接外部系统前解析必需外部值。必需外部值缺失、为空或仍含未展开占位符，以及非法端口、非法布尔值或不安全的 `CAMERA_ID`，会使启动失败，并只报告变量名与验证原因。算法 YAML 的递归替换会保留未定义占位符，但除必需外部值外，启动验证不承诺拒绝所有未展开字符串。
+
+`MQTT_CA_CERT` 传给容器内的 MQTT 客户端，因此必须填写**容器内路径**。基础 Compose 不会自动挂载宿主机 CA。私有 CA 部署需由操作者创建本地 override，例如：
+
+```yaml
+services:
+  audio-cry-detect:
+    volumes:
+      - type: bind
+        source: <host-ca-path>
+        target: /run/secrets/mqtt-ca.crt
+        read_only: true
+```
+
+并在 `.env` 中启用 TLS、引用相同的容器内目标：
+
+```dotenv
+MQTT_TLS=true
+MQTT_CA_CERT=/run/secrets/mqtt-ca.crt
+```
+
+启动时显式叠加该文件，例如 `docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d`。override 由部署者管理，不属于基础 Compose。
 
 ## 4. MQTT 输出契约
 
@@ -132,7 +153,7 @@ Discovery topic 形状为：
 | `sensor` / `{service}_confidence` | `stats/{service}` | 最近置信度诊断 |
 | `sensor` / `{service}_last_inference` | `stats/{service}` | 最近推理时间诊断 |
 
-Discovery 的 `uniq_id` 由 camera、service 和 entity key 派生，多摄像头不会互相覆盖。HA 最终分配的 `entity_id` 属于外部安装，文档和运行时都不依赖它。
+Discovery 的实际 `uniq_id` 有两种形状：crying 使用 `{camera_id}_crying`，其余四个诊断实体使用 `{camera_id}_{service}_{entity_key}`。不同 `camera_id` 的实体不会覆盖；诊断实体还能区分同一 camera_id 下的不同 service。crying ID 不含 service，当前只有音频服务发布它；未来若另一服务为同一摄像头发布 crying，必须显式处理该 ID 契约，不能假定 service 自动隔离。HA 最终分配的 `entity_id` 属于外部安装，文档和运行时都不依赖它。
 
 ### 4.3 连接与重连顺序
 
@@ -157,18 +178,19 @@ HealthMonitor 的优先级为：
 3. 最近推理不存在或超过 10 秒 → health `degraded`；
 4. 其他情况 → health `healthy`。
 
-HA health Discovery 配置引用独立 availability topic，并设置 `expire_after: 60`。因此进程异常退出时 LWT 能迅速显示离线；进程仍连接但推理线程停止时，health 会先降级，随后因无报告而过期。BabyMonitor 不声称能检测外部 HA、Frigate、broker 宿主机、电源或最终通知是否送达。
+HA health Discovery 配置引用独立 availability topic，并设置 `expire_after: 60`。进程异常退出时 LWT 能迅速显示 availability 离线。推理停止但 health loop 仍运行时，它会继续每 15 秒发布 `degraded`，所以 health 实体不会仅因推理 stale 自动过期；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变为 unavailable。BabyMonitor 不声称能检测外部 HA、Frigate、broker 宿主机、电源或最终通知是否送达。
 
 ## 6. 当前音频管道与限制
 
 ### 6.1 实现
 
 - FFmpeg 通过 TCP 拉取 RTSP 音频并输出 16 kHz、单声道、S16LE PCM。
-- 每 0.96 秒形成一个片段，步长 0.48 秒；mel frontend 将输入补齐到模型所需长度。
+- `audio_source.py` 每收满 0.96 秒 PCM 形成一个 **non-overlap** 片段并同步回调，没有生产级 0.48 秒 overlap。
 - 默认 Qualcomm YAMNet mel 输入版，log-mel 形状为 `(1, 1, 96, 64)`。
 - 默认后端为 OpenVINO、设备为 CPU；也支持 ONNX Runtime，或在显式配置与可用设备下请求 GPU。
 - 目标类别是 `Crying, sobbing`、`Screaming`、`Wail, moan`，取相关类别最大置信度。
-- 平滑器要求连续高置信帧进入 crying，并要求持续低置信一段时间才退出。具体阈值以版本控制中的音频配置为准，本次文档重写不改变阈值。
+- 配置中的 `hop_seconds: 0.48` 目前只用于平滑窗口容量 `window_sec / hop_seconds`，不控制 `audio_source.py` 的生产回调频率。平滑器默认要求 6 个连续高置信片段进入 crying，按实际 0.96 秒 non-overlap 回调约需 5.76 秒；配置名保留不代表真实 hop 已实现。
+- 平滑器要求持续低置信一段时间才退出。具体阈值以版本控制中的音频配置为准，本次文档修正不改变阈值。
 - RTSP 断线会退避重连；单帧推理异常只跳过该帧并记录错误。
 
 ### 6.2 已知限制

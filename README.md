@@ -17,6 +17,8 @@ BabyMonitor 从摄像头 RTSP 音频流做本地哭声分析，并把状态通�
 
 仓库当前的 `docker-compose.yml` **只启动 `audio-cry-detect`**。不要把 V2 scaffold 当作已实现的安全能力。
 
+当前生产音频源每收满 **0.96 秒** PCM 才回调一次，片段之间是 **non-overlap**。配置中的 `hop_seconds: 0.48` 目前只用于平滑窗口容量计算，不控制音频源步长；默认进入 crying 需要 6 个连续高置信片段，因此按实际回调节奏约为 **5.76 秒**，不是 2.9 秒。
+
 ## 边界与数据流
 
 ```text
@@ -42,11 +44,24 @@ BabyMonitor 只拥有摄像头输入、分析逻辑、MQTT 契约、Discovery �
 
    `.env` 至少需要有效的 `CAMERA_ID`、`CAMERA_AUDIO_RTSP_URL`、`MQTT_HOST`、`MQTT_USERNAME` 和 `MQTT_PASSWORD`。不要提交包含凭据的 `.env`。
 
-2. 获取 YAMNet 模型与标签：
+2. 获取 YAMNet 模型与标签。先把兼容的 Qualcomm `YamNet.onnx` 放到约定路径，再从 TensorFlow 官方 class map 生成一行一个 `display_name` 的标签文件：
 
    ```bash
    cp <downloaded-YamNet.onnx> models/yamnet/yamnet.onnx
-   cp <yamnet-labels.txt> models/yamnet/yamnet_labels.txt
+   curl -L --fail --silent --show-error \
+     https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv \
+     -o models/yamnet/yamnet_class_map.csv
+   python - <<'PY'
+   import csv
+   from pathlib import Path
+
+   source = Path("models/yamnet/yamnet_class_map.csv")
+   target = Path("models/yamnet/yamnet_labels.txt")
+   with source.open(encoding="utf-8", newline="") as stream:
+       labels = [row["display_name"] for row in csv.DictReader(stream)]
+   assert len(labels) == 521, f"expected 521 labels, got {len(labels)}"
+   target.write_text("\n".join(labels) + "\n", encoding="utf-8")
+   PY
    ```
 
    默认使用 Qualcomm mel 输入版；来源、输入形状和波形版转换方法见 [模型说明](models/yamnet/README.md)。模型权重不入库。
@@ -82,12 +97,37 @@ bash scripts/healthcheck.sh
 | `MQTT_USERNAME` | 是 | BabyMonitor 发布账户 |
 | `MQTT_PASSWORD` | 是 | 发布账户密码 |
 | `MQTT_TLS` | 否 | 是否启用 TLS，默认 `false` |
-| `MQTT_CA_CERT` | 条件必需 | 私有 CA 场景下的证书文件路径 |
+| `MQTT_CA_CERT` | 条件必需 | 私有 CA 场景下、容器内可读的证书路径 |
 | `MQTT_DISCOVERY_PREFIX` | 否 | HA Discovery 前缀，默认 `homeassistant` |
 | `MQTT_TOPIC_PREFIX` | 否 | 业务 topic 前缀，默认 `babymonitor` |
 | `TZ` | 否 | 容器时区，示例为 `Asia/Tokyo` |
 
-必需值缺失、端口非法、布尔值非法或占位符未展开时，服务会在建立模型/网络管道前失败。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。
+必需外部值缺失、为空或仍含未展开占位符，或者端口、布尔值、camera ID 非法时，服务会在建立模型/网络管道前失败。算法 YAML 中其他未展开字符串不在这项启动验证的保证范围内。算法、音频窗口和模型后端参数继续由 `services/audio-cry-detect/config.example.yaml` 管理。
+
+### 私有 CA 挂载
+
+`MQTT_CA_CERT` 必须是**容器内路径**。基础 Compose 不会自动挂载宿主机 CA。使用私有 CA 时，在本地创建一个小 override（例如 `docker-compose.ca.yml`）：
+
+```yaml
+services:
+  audio-cry-detect:
+    volumes:
+      - type: bind
+        source: <host-ca-path>
+        target: /run/secrets/mqtt-ca.crt
+        read_only: true
+```
+
+然后在 `.env` 中设置同一个容器内路径，并叠加 override：
+
+```dotenv
+MQTT_TLS=true
+MQTT_CA_CERT=/run/secrets/mqtt-ca.crt
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d
+```
 
 ## CPU 与可选 WSL GPU
 
@@ -109,7 +149,7 @@ docker compose -f docker-compose.yml -f docker-compose.wsl-gpu.yml.example up -d
 
 - Discovery 与 availability 为 retained；availability 使用 LWT 区分进程在线/离线。
 - crying 状态为 retained，哭声进入事件为 non-retained。
-- health 与 stats 每 15 秒发布且不 retained，HA 健康实体 60 秒无更新后过期。
+- health 与 stats 每 15 秒发布且不 retained。推理停止但 health loop 仍运行时会持续发布 `degraded`；只有 health 报告本身停止 60 秒，HA health 实体才因 `expire_after` 变 unavailable。
 - 重连会重发 Discovery、availability 与当前内存状态，不生成重复哭声事件。
 
 完整 topic、payload 与实体映射见 [技术设计](docs/DESIGN.md)。通知目标、看板和自动化是每个 HA 安装自己的配置，本项目不提供固定实体或通知服务名。
