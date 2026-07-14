@@ -1,0 +1,32 @@
+# Keep Docker build contexts small and prevent local deployment data from
+# reaching the image builder. Runtime models are mounted by Compose, not copied
+# into the image.
+.git/
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# External-service state, secrets, recordings, and downloaded artifacts.
+config/
+media/
+frigate_media/
+models/
+*.onnx
+*.tflite
+*.wav
+*:Zone.Identifier
+
+# Repository-only material not needed by either service image.
+docs/
+tests/
+scripts/
+.worktrees/
+.vscode/
+.idea/
